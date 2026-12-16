@@ -1,0 +1,6 @@
+{
+  "name": "Vrachtline — Wereldwijde Vrachtvaart",
+  "description": "2D maritieme vrachtschip-managementgame met wereldwijde havens, live weer, container-upgrades, piratenverdediging en multiplayer party's.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
