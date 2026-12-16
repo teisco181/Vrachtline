@@ -48,6 +48,7 @@ import { ShipyardModal } from './components/ShipyardModal';
 import { PirateDefenseModal } from './components/PirateDefenseModal';
 import { PartyModal } from './components/PartyModal';
 import { PortManagerModal } from './components/PortManagerModal';
+import { localGameAction, tickLocalSimulation } from './lib/localBackend';
 
 type SidebarTab = 'route' | 'fleet' | 'market' | 'logs';
 
@@ -83,6 +84,7 @@ export default function App() {
   const [coastalTier, setCoastalTier] = useState<PortTier>('small');
   const [coastalBusy, setCoastalBusy] = useState(false);
   const [toastError, setToastError] = useState<string | null>(null);
+  const [isLocalMode, setIsLocalMode] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
       return localStorage.getItem('vrachtline_theme') === 'light' ? 'light' : 'dark';
@@ -121,14 +123,27 @@ export default function App() {
     }
   }, [company, selectedShipId]);
 
-  // WebSocket real-time synchronization
+  // WebSocket real-time synchronization (or client-side tick in static GitHub Pages mode)
   useEffect(() => {
-    if (!token) {
+    if (!token || !user) {
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
       return;
+    }
+
+    if (isLocalMode) {
+      const timer = window.setInterval(() => {
+        const res = tickLocalSimulation(user.id);
+        if (res) {
+          setCompany({ ...res.company });
+          setParty(res.party);
+          setWeatherCells([...res.weatherCells]);
+          setPortMarkets([...res.portMarkets]);
+        }
+      }, 1000);
+      return () => clearInterval(timer);
     }
 
     let closedByUser = false;
@@ -171,11 +186,26 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRef.current) wsRef.current.close();
     };
-  }, [token]);
+  }, [token, user, isLocalMode]);
 
   const apiPost = useCallback(
     async (url: string, body: unknown) => {
-      if (!token) return null;
+      if (!token || !user) return null;
+      if (isLocalMode) {
+        const localRes = localGameAction(
+          user.id,
+          url,
+          (body && typeof body === 'object' ? body : {}) as Record<string, any>
+        );
+        if (!localRes.ok) {
+          showError(localRes.data.error || 'Actie mislukt.');
+          throw new Error(localRes.data.error || 'Request failed');
+        }
+        if (localRes.data.company) setCompany({ ...localRes.data.company });
+        if ('party' in localRes.data) setParty(localRes.data.party);
+        return localRes.data;
+      }
+
       const res = await fetch(url, {
         method: 'POST',
         headers: {
@@ -193,7 +223,7 @@ export default function App() {
       if ('party' in data) setParty(data.party);
       return data;
     },
-    [token, showError]
+    [token, user, isLocalMode, showError]
   );
 
   const handleSpeedChange = async (speed: number) => {
@@ -327,6 +357,7 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onAuthenticated={(payload) => {
+          setIsLocalMode(Boolean(payload.isLocalMode));
           setToken(payload.token);
           setUser(payload.user);
           setCompany(payload.company);
@@ -997,9 +1028,10 @@ export default function App() {
           token={token}
           currentUserId={user.id}
           party={party}
+          isLocalMode={isLocalMode}
           onClose={() => setPartyModalOpen(false)}
           onPartyUpdated={(data) => {
-            if (data.company) setCompany(data.company);
+            if (data.company) setCompany({ ...data.company });
             setParty(data.party);
           }}
         />

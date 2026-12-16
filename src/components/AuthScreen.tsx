@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Anchor, ArrowRight, Lock, Moon, Sun, User } from 'lucide-react';
 import { ShipImage } from './ShipImage';
+import { localAuthRequest } from '../lib/localBackend';
 
 interface AuthScreenProps {
   theme: 'light' | 'dark';
@@ -12,6 +13,7 @@ interface AuthScreenProps {
     party: any;
     weatherCells: any;
     portMarkets: any;
+    isLocalMode?: boolean;
   }) => void;
 }
 
@@ -27,32 +29,42 @@ export function AuthScreen({ theme, onToggleTheme, onAuthenticated }: AuthScreen
     e.preventDefault();
     setError(null);
     setLoading(true);
+    const body =
+      mode === 'login'
+        ? { username: username.trim(), password }
+        : {
+            username: username.trim(),
+            password,
+            companyName: companyName.trim() || undefined,
+          };
+
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
-      const body =
-        mode === 'login'
-          ? { username: username.trim(), password }
-          : {
-              username: username.trim(),
-              password,
-              companyName: companyName.trim() || undefined,
-            };
-
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('NO_BACKEND');
+      }
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || 'Er is iets misgegaan.');
         setLoading(false);
         return;
       }
-      onAuthenticated(data);
+      onAuthenticated({ ...data, isLocalMode: false });
     } catch {
-      setError('Kan geen verbinding maken met de server.');
-      setLoading(false);
+      // Statische hosting (zoals GitHub Pages) heeft geen Express API: schakel lokaal spel in
+      const localRes = localAuthRequest(mode, body);
+      if (!localRes.ok) {
+        setError(localRes.data.error || 'Er is iets misgegaan.');
+        setLoading(false);
+        return;
+      }
+      onAuthenticated(localRes.data);
     }
   }
 

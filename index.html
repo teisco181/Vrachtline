@@ -22,7 +22,16 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#09131d] text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-100">
+  <body class="bg-[#f4f7fa] dark:bg-[#09131d] text-slate-900 dark:text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-100">
+    <script>
+      try {
+        if (localStorage.getItem('vrachtline_theme') !== 'light') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {
+        document.documentElement.classList.add('dark');
+      }
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

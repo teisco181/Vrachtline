@@ -6,11 +6,13 @@ import {
   PartyMode,
   PartySummary,
 } from '../shared/maritime';
+import { localGameAction } from '../lib/localBackend';
 
 interface PartyModalProps {
   token: string;
   currentUserId: string;
   party: PartyFullState | null;
+  isLocalMode?: boolean;
   onClose: () => void;
   onPartyUpdated: (data: { company: any; party: PartyFullState | null }) => void;
 }
@@ -19,6 +21,7 @@ export function PartyModal({
   token,
   currentUserId,
   party,
+  isLocalMode = false,
   onClose,
   onPartyUpdated,
 }: PartyModalProps) {
@@ -38,6 +41,11 @@ export function PartyModal({
   };
 
   const fetchParties = async () => {
+    if (isLocalMode) {
+      const res = localGameAction(currentUserId, '/api/party/list');
+      if (res.ok) setOpenParties(res.data.parties || []);
+      return;
+    }
     try {
       const res = await fetch('/api/party/list', { headers: authHeaders });
       if (res.ok) {
@@ -60,6 +68,16 @@ export function PartyModal({
     setError(null);
     setBusy(true);
     try {
+      if (isLocalMode) {
+        const res = localGameAction(currentUserId, '/api/party/create', {
+          name: partyName,
+          mode: partyMode,
+          timeScale,
+        });
+        if (!res.ok) setError(res.data.error || 'Aanmaken mislukt.');
+        else onPartyUpdated(res.data);
+        return;
+      }
       const res = await fetch('/api/party/create', {
         method: 'POST',
         headers: authHeaders,
@@ -80,10 +98,17 @@ export function PartyModal({
     setError(null);
     setBusy(true);
     try {
+      const code = codeToJoin.trim().toUpperCase();
+      if (isLocalMode) {
+        const res = localGameAction(currentUserId, '/api/party/join', { code });
+        if (!res.ok) setError(res.data.error || 'Kan party niet joinen.');
+        else onPartyUpdated(res.data);
+        return;
+      }
       const res = await fetch('/api/party/join', {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ code: codeToJoin.trim().toUpperCase() }),
+        body: JSON.stringify({ code }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -100,6 +125,15 @@ export function PartyModal({
     setError(null);
     setBusy(true);
     try {
+      if (isLocalMode) {
+        const res = localGameAction(currentUserId, '/api/party/settings', {
+          mode: newMode,
+          timeScale: newScale,
+        });
+        if (!res.ok) setError(res.data.error || 'Wijzigen mislukt.');
+        else onPartyUpdated(res.data);
+        return;
+      }
       const res = await fetch('/api/party/settings', {
         method: 'POST',
         headers: authHeaders,
@@ -116,6 +150,11 @@ export function PartyModal({
   const handleLeave = async () => {
     setBusy(true);
     try {
+      if (isLocalMode) {
+        const res = localGameAction(currentUserId, '/api/party/leave');
+        if (res.ok) onPartyUpdated(res.data);
+        return;
+      }
       const res = await fetch('/api/party/leave', {
         method: 'POST',
         headers: authHeaders,
@@ -134,6 +173,11 @@ export function PartyModal({
     if (!chatText.trim()) return;
     const msg = chatText.trim();
     setChatText('');
+    if (isLocalMode) {
+      const res = localGameAction(currentUserId, '/api/party/chat', { message: msg });
+      if (res.ok) onPartyUpdated(res.data);
+      return;
+    }
     await fetch('/api/party/chat', {
       method: 'POST',
       headers: authHeaders,

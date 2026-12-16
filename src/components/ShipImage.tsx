@@ -1,12 +1,16 @@
 import { useState } from 'react';
 import { Ship } from 'lucide-react';
 import { SHIP_CLASSES, ShipClassId } from '../shared/maritime';
+import coasterImg from '../assets/images/ship_coaster_1797419888276.jpg';
+import handimaxImg from '../assets/images/ship_handimax_1797419888253.jpg';
+import panamaxImg from '../assets/images/ship_panamax_1797419888683.jpg';
+import ulcvImg from '../assets/images/ship_ulcv_1797419888745.jpg';
 
 export const SHIP_IMAGE_PATHS: Record<ShipClassId, string> = {
-  coaster: '/src/assets/images/ship_coaster_1797419888276.jpg',
-  handimax: '/src/assets/images/ship_handimax_1797419888253.jpg',
-  panamax: '/src/assets/images/ship_panamax_1797419888683.jpg',
-  ulcv: '/src/assets/images/ship_ulcv_1797419888745.jpg',
+  coaster: coasterImg,
+  handimax: handimaxImg,
+  panamax: panamaxImg,
+  ulcv: ulcvImg,
 };
 
 interface ShipImageProps {
