@@ -38,6 +38,20 @@ export function AuthScreen({ theme, onToggleTheme, onAuthenticated }: AuthScreen
             companyName: companyName.trim() || undefined,
           };
 
+    const isStaticGithubPages =
+      typeof window !== 'undefined' && /\.github\.io$/i.test(window.location.hostname);
+
+    if (isStaticGithubPages) {
+      const localRes = localAuthRequest(mode, body);
+      if (!localRes.ok) {
+        setError(localRes.data.error || 'Er is iets misgegaan.');
+        setLoading(false);
+        return;
+      }
+      onAuthenticated(localRes.data);
+      return;
+    }
+
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const res = await fetch(endpoint, {

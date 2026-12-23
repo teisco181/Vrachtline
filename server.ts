@@ -6,6 +6,12 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
+  getGameDayKey,
+  getGameDayNumber,
+  getPortGoodQuote,
+  TRADE_GOODS,
+} from './src/shared/dailyMarket.ts';
+import {
   type ActiveMaritimeEvent,
   canPortHandleShip,
   canStationServeSize,
@@ -41,11 +47,14 @@ import {
   getRemainingRigFoodQuota,
   getRequiredDepthForSize,
   getRequiredPortStaff,
+  getShipFreeCargo,
   getShipMaxContainers,
   getShipSellValue,
   getShipSizeLabel,
   getShipTankCapacity,
   getShipTotalGuards,
+  getShipUsedCargo,
+  sanitizeCargoHold,
   getStationBuyCost,
   getStationUpgradeCost,
   getUpgradeCost,
@@ -366,6 +375,18 @@ function normalizeCompanyState(company: CompanyState): CompanyState {
   if (!company.ports || typeof company.ports !== 'object') {
     company.ports = {};
   }
+  company.balance = Math.max(
+    0,
+    typeof company.balance === 'number' && Number.isFinite(company.balance)
+      ? Number(company.balance.toFixed(2))
+      : 0
+  );
+  company.simElapsedHours = Math.max(
+    0,
+    typeof company.simElapsedHours === 'number' && Number.isFinite(company.simElapsedHours)
+      ? company.simElapsedHours
+      : 0
+  );
   for (const pid of Object.keys(company.ports)) {
     if (!getPortById(pid, company.customPorts)) {
       delete company.ports[pid];
@@ -464,6 +485,8 @@ function normalizeCompanyState(company: CompanyState): CompanyState {
       speed: Math.max(0, Math.min(spec.maxUpgradeLevel, Math.floor(s.upgrades?.speed || 0))),
       security: Math.max(0, Math.min(spec.maxUpgradeLevel, Math.floor(s.upgrades?.security || 0))),
     };
+    const shipMaxContainers = Math.min(spec.maxContainers, spec.baseContainers + s.upgrades.containers);
+    s.cargoHold = sanitizeCargoHold(s.cargoHold, shipMaxContainers);
 
     if (s.voyage) {
       const lv = s.voyage as unknown as { fuelConsumedTons?: number; estimatedFuelTons?: number };
@@ -946,6 +969,19 @@ function advanceCompanySimulation(company: CompanyState, nowMs: number, override
   const elapsedSimHours = (dtSeconds * scale) / 3600;
   let changed = false;
 
+  // Advance game clock / speldag (every 24 simulated hours -> new market day)
+  const prevDay = getGameDayNumber(company.simElapsedHours || 0);
+  company.simElapsedHours = Number(((company.simElapsedHours || 0) + elapsedSimHours).toFixed(4));
+  const nextDay = getGameDayNumber(company.simElapsedHours);
+  if (nextDay > prevDay) {
+    appendLog(
+      company,
+      'event',
+      `Nieuwe speldag: Speldag ${nextDay}! Alle marktprijzen in de havens zijn vernieuwd.`
+    );
+    changed = true;
+  }
+
   // 0. Tick down 3-hour food supply reset timers on public oil rigs
   for (const [rigId, tracker] of Object.entries(company.rigFoodTracker)) {
     if (tracker.remainingResetHours > 0) {
@@ -1204,16 +1240,41 @@ function advanceCompanySimulation(company: CompanyState, nowMs: number, override
       }
     }
 
-    // Voyage arrival -> enters unloading station (or queue if busy)
+    // Voyage arrival -> hold_transport & empty_reposition stay docked with cargoHold intact!
     if (ship.voyage.progress >= 1 && !hasPirateAlert) {
-      ship.currentPortId = ship.voyage.destinationPortId;
-      ship.pendingVoyage = ship.voyage;
+      const arrivedVoyage = ship.voyage;
+      ship.currentPortId = arrivedVoyage.destinationPortId;
       ship.voyage = null;
-      ship.activity = 'queued_unload';
-      ship.activityProgress = 0;
-      ship.activityDurationHours = 0;
-      ship.assignedStationId = null;
-      tryAllocateBerthForShip(company, ship);
+      if (arrivedVoyage.cargoMode === 'hold_transport' || arrivedVoyage.cargoMode === 'empty_reposition') {
+        ship.pendingVoyage = null;
+        ship.activity = 'idle';
+        ship.activityProgress = 0;
+        ship.activityDurationHours = 0;
+        ship.assignedStationId = null;
+        ship.totalVoyages += 1;
+        const destName =
+          getLocationById(
+            arrivedVoyage.destinationPortId,
+            company.customPorts,
+            company.customRigs,
+            company.customFuelStations
+          )?.name || 'haven';
+        const holdCount = getShipUsedCargo(ship);
+        appendLog(
+          company,
+          'voyage',
+          holdCount > 0
+            ? `${ship.name} is aangekomen in ${destName} met ${holdCount} containers aan boord. Verkoop de lading in het marktscherm wanneer u wilt.`
+            : `${ship.name} is aangekomen in ${destName}.`
+        );
+      } else {
+        ship.pendingVoyage = arrivedVoyage;
+        ship.activity = 'queued_unload';
+        ship.activityProgress = 0;
+        ship.activityDurationHours = 0;
+        ship.assignedStationId = null;
+        tryAllocateBerthForShip(company, ship);
+      }
       changed = true;
     }
   }
@@ -2128,6 +2189,12 @@ app.post('/api/game/ship/sell', requireAuth, (req: AuthedRequest, res: Response)
     res.status(400).json({ error: 'Schip moet stil liggen in een haven voordat u het verkoopt.' });
     return;
   }
+  if (getShipUsedCargo(ship) > 0) {
+    res.status(400).json({
+      error: 'Verkoop eerst alle containers aan boord voordat u dit schip verkoopt.',
+    });
+    return;
+  }
 
   const sellValue = getShipSellValue(ship);
   const size = shipClassToSize(ship.classId);
@@ -2356,6 +2423,173 @@ app.post('/api/game/ship/security', requireAuth, (req: AuthedRequest, res: Respo
   res.json({ company: ctx.company, ship });
 });
 
+app.post('/api/game/market/buy', requireAuth, (req: AuthedRequest, res: Response) => {
+  const userId = req.userId!;
+  const { shipId, goodId, amount } = req.body || {};
+  const ctx = getActiveCompanyContext(userId);
+  const ship = ctx.company.ships.find((s) => s.id === shipId);
+
+  if (!ship || !ship.currentPortId || ship.voyage || ship.refuelDivert || ship.activity !== 'idle') {
+    res.status(400).json({
+      error: 'Schip moet stil aangemeerd liggen in een haven om goederen te kopen.',
+    });
+    return;
+  }
+
+  const port = getPortById(ship.currentPortId, ctx.company.customPorts);
+  if (!port) {
+    res.status(400).json({
+      error: 'Kopen en verkopen op de dagmarkt kan alleen in een haven.',
+    });
+    return;
+  }
+
+  const good = TRADE_GOODS.find((g) => g.id === goodId);
+  if (!good) {
+    res.status(400).json({ error: 'Ongeldig goed gekozen.' });
+    return;
+  }
+
+  const gameDay = getGameDayNumber(ctx.company.simElapsedHours || 0);
+  const quote = getPortGoodQuote(port, good.id, getGameDayKey(gameDay));
+  const freeSpace = getShipFreeCargo(ship);
+  const maxByBalance =
+    quote.buyPrice > 0 ? Math.floor(Math.max(0, ctx.company.balance) / quote.buyPrice) : 0;
+  const maxBuyable = Math.max(0, Math.min(freeSpace, maxByBalance));
+
+  if (freeSpace <= 0) {
+    res.status(400).json({ error: 'Het ruim is vol! Geen vrije laadruimte meer.' });
+    return;
+  }
+
+  let qty = 0;
+  if (amount === 'max') {
+    qty = maxBuyable;
+  } else {
+    const parsed = Number(amount);
+    if (!Number.isFinite(parsed) || Math.floor(parsed) <= 0) {
+      res.status(400).json({ error: 'Ongeldig aantal containers.' });
+      return;
+    }
+    qty = Math.floor(parsed);
+  }
+
+  if (qty <= 0) {
+    res.status(400).json({
+      error: `Onvoldoende saldo om ${good.name} te kopen (€${quote.buyPrice.toLocaleString('nl-NL')}/container).`,
+    });
+    return;
+  }
+  if (qty > freeSpace) {
+    res.status(400).json({
+      error: `Niet genoeg laadruimte: slechts ${freeSpace} ${freeSpace === 1 ? 'container' : 'containers'} vrij.`,
+    });
+    return;
+  }
+
+  const totalCost = Math.max(0, Math.round(qty * quote.buyPrice));
+  if (ctx.company.balance < totalCost) {
+    res.status(400).json({
+      error: `Onvoldoende saldo (€${totalCost.toLocaleString('nl-NL')} nodig).`,
+    });
+    return;
+  }
+
+  ctx.company.balance = Math.max(0, Number((ctx.company.balance - totalCost).toFixed(2)));
+  const currentHold = sanitizeCargoHold(ship.cargoHold, getShipMaxContainers(ship));
+  currentHold[good.id] = Math.max(0, (currentHold[good.id] || 0) + qty);
+  ship.cargoHold = sanitizeCargoHold(currentHold, getShipMaxContainers(ship));
+
+  appendLog(
+    ctx.company,
+    'purchase',
+    `${ship.name} kocht ${qty}× ${good.name} in ${port.name} voor €${totalCost.toLocaleString('nl-NL')} (€${quote.buyPrice.toLocaleString('nl-NL')}/st).`
+  );
+  scheduleSave();
+  if (ctx.party) broadcastParty(ctx.party.code);
+  res.json({ company: ctx.company, ship });
+});
+
+app.post('/api/game/market/sell', requireAuth, (req: AuthedRequest, res: Response) => {
+  const userId = req.userId!;
+  const { shipId, goodId, amount } = req.body || {};
+  const ctx = getActiveCompanyContext(userId);
+  const ship = ctx.company.ships.find((s) => s.id === shipId);
+
+  if (!ship || !ship.currentPortId || ship.voyage || ship.refuelDivert || ship.activity !== 'idle') {
+    res.status(400).json({
+      error: 'Schip moet stil aangemeerd liggen in een haven om goederen te verkopen.',
+    });
+    return;
+  }
+
+  const port = getPortById(ship.currentPortId, ctx.company.customPorts);
+  if (!port) {
+    res.status(400).json({
+      error: 'Kopen en verkopen op de dagmarkt kan alleen in een haven.',
+    });
+    return;
+  }
+
+  const good = TRADE_GOODS.find((g) => g.id === goodId);
+  if (!good) {
+    res.status(400).json({ error: 'Ongeldig goed gekozen.' });
+    return;
+  }
+
+  const currentHold = sanitizeCargoHold(ship.cargoHold, getShipMaxContainers(ship));
+  const owned = Math.max(0, currentHold[good.id] || 0);
+  if (owned <= 0) {
+    res.status(400).json({ error: `Geen ${good.name} aan boord om te verkopen.` });
+    return;
+  }
+
+  let qty = 0;
+  if (amount === 'max') {
+    qty = owned;
+  } else {
+    const parsed = Number(amount);
+    if (!Number.isFinite(parsed) || Math.floor(parsed) <= 0) {
+      res.status(400).json({ error: 'Ongeldig aantal containers.' });
+      return;
+    }
+    qty = Math.floor(parsed);
+  }
+
+  if (qty > owned) {
+    res.status(400).json({
+      error: `U heeft maar ${owned}× ${good.name} aan boord.`,
+    });
+    return;
+  }
+
+  const gameDay = getGameDayNumber(ctx.company.simElapsedHours || 0);
+  const quote = getPortGoodQuote(port, good.id, getGameDayKey(gameDay));
+  const revenue = Math.max(0, Math.round(qty * quote.sellPrice));
+
+  const remaining = Math.max(0, owned - qty);
+  if (remaining === 0) {
+    delete currentHold[good.id];
+  } else {
+    currentHold[good.id] = remaining;
+  }
+  ship.cargoHold = sanitizeCargoHold(currentHold, getShipMaxContainers(ship));
+
+  ctx.company.balance = Math.max(0, Number((ctx.company.balance + revenue).toFixed(2)));
+  ctx.company.totalEarnings += revenue;
+  ctx.company.totalContainersDelivered += qty;
+  ship.totalProfit += revenue;
+
+  appendLog(
+    ctx.company,
+    'voyage',
+    `${ship.name} verkocht ${qty}× ${good.name} in ${port.name} voor €${revenue.toLocaleString('nl-NL')} (€${quote.sellPrice.toLocaleString('nl-NL')}/st).`
+  );
+  scheduleSave();
+  if (ctx.party) broadcastParty(ctx.party.code);
+  res.json({ company: ctx.company, ship });
+});
+
 app.post('/api/game/voyage/start', requireAuth, (req: AuthedRequest, res: Response) => {
   const userId = req.userId!;
   const { shipId, destinationPortId, selectedOfferIds } = req.body || {};
@@ -2436,16 +2670,17 @@ app.post('/api/game/voyage/start', requireAuth, (req: AuthedRequest, res: Respon
     });
     return;
   }
-  if (ship.fuelLiters <= 0) {
+  if (ship.fuelLiters < plan.fuelLiters) {
     res.status(400).json({
-      error: 'Brandstof is op (0 L)! Tank het schip eerst vol.',
+      error: `Niet genoeg brandstof voor deze reis! Nodig: ${Math.ceil(plan.fuelLiters).toLocaleString('nl-NL')} L, in tank: ${Math.floor(ship.fuelLiters).toLocaleString('nl-NL')} L. Tank eerst bij.`,
     });
     return;
   }
 
   const offerIds: string[] = Array.isArray(selectedOfferIds) ? selectedOfferIds : [];
   const maxContainers = getShipMaxContainers(ship);
-  let remainingCap = maxContainers;
+  const holdUsed = getShipUsedCargo(ship);
+  let remainingCap = getShipFreeCargo(ship);
   const cargoBatches = [];
   let totalContainers = 0;
   let expectedPayout = 0;
@@ -2588,45 +2823,55 @@ app.post('/api/game/voyage/start', requireAuth, (req: AuthedRequest, res: Respon
     cargoMode = 'empty_reposition';
   } else {
     // Port -> Port
-    const offers = generateCargoOffers(ship.currentPortId, destinationPortId, plan.distanceNm);
-    const chosenOffers = offers.filter((o) => offerIds.includes(o.id));
-    if (chosenOffers.length === 0) {
-      res.status(400).json({ error: 'Selecteer minimaal één vrachtcontract om te vertrekken.' });
-      return;
+    if (offerIds.length === 0) {
+      cargoMode = holdUsed > 0 ? 'hold_transport' : 'empty_reposition';
+    } else {
+      const dayKey = getGameDayKey(getGameDayNumber(ctx.company.simElapsedHours || 0));
+      const offers = generateCargoOffers(ship.currentPortId, destinationPortId, plan.distanceNm, dayKey);
+      const chosenOffers = offers.filter((o) => offerIds.includes(o.id));
+      if (chosenOffers.length === 0) {
+        res.status(400).json({ error: 'Selecteer minimaal één vrachtcontract of vaar met uw eigen lading.' });
+        return;
+      }
+      if (remainingCap <= 0) {
+        res.status(400).json({
+          error: 'Het ruim is vol met uw eigen lading! Vaar zonder extra contract of verkoop eerst containers.',
+        });
+        return;
+      }
+      for (const offer of chosenOffers) {
+        if (remainingCap <= 0) break;
+        const loaded = Math.min(remainingCap, offer.containers);
+        const payout = Math.round(loaded * offer.payoutPerContainer);
+        purchaseCostPaid += Math.round(loaded * (offer.buyPricePerContainer ?? 0));
+        cargoBatches.push({
+          id: offer.id,
+          cargoName: offer.cargoName,
+          category: offer.category,
+          containers: loaded,
+          payoutTotal: payout,
+        });
+        totalContainers += loaded;
+        expectedPayout += payout;
+        remainingCap -= loaded;
+      }
+      const originFees = computePortCargoFees(
+        ship.currentPortId,
+        totalContainers,
+        Boolean(originBuilt),
+        ctx.company.customPorts
+      );
+      loadingFeePaid = originFees.loadingFee;
+      const totalUpfront = loadingFeePaid + purchaseCostPaid;
+      if (ctx.company.balance < totalUpfront) {
+        res.status(400).json({
+          error: `Onvoldoende saldo voor inkoop & inlaadkosten (€${totalUpfront.toLocaleString('nl-NL')} nodig).`,
+        });
+        return;
+      }
+      ctx.company.balance = Math.max(0, Number((ctx.company.balance - totalUpfront).toFixed(2)));
+      cargoMode = 'freight';
     }
-    for (const offer of chosenOffers) {
-      if (remainingCap <= 0) break;
-      const loaded = Math.min(remainingCap, offer.containers);
-      const payout = Math.round(loaded * offer.payoutPerContainer);
-      purchaseCostPaid += Math.round(loaded * (offer.buyPricePerContainer ?? 0));
-      cargoBatches.push({
-        id: offer.id,
-        cargoName: offer.cargoName,
-        category: offer.category,
-        containers: loaded,
-        payoutTotal: payout,
-      });
-      totalContainers += loaded;
-      expectedPayout += payout;
-      remainingCap -= loaded;
-    }
-    const originFees = computePortCargoFees(
-      ship.currentPortId,
-      totalContainers,
-      Boolean(originBuilt),
-      ctx.company.customPorts
-    );
-    loadingFeePaid = originFees.loadingFee;
-    const totalUpfront = loadingFeePaid + purchaseCostPaid;
-    if (ctx.company.balance < totalUpfront) {
-      res.status(400).json({
-        error: `Onvoldoende saldo voor inkoop & inlaadkosten (€${totalUpfront.toLocaleString('nl-NL')} nodig).`,
-      });
-      return;
-    }
-    ctx.company.balance -= purchaseCostPaid;
-    ctx.company.balance -= loadingFeePaid;
-    cargoMode = 'freight';
   }
 
   const pending = {
@@ -2662,7 +2907,9 @@ app.post('/api/game/voyage/start', requireAuth, (req: AuthedRequest, res: Respon
     appendLog(
       ctx.company,
       'voyage',
-      `${ship.name} is leeg uitgevaren van ${originName} naar ${destName} (${plan.durationHours}u).`
+      holdUsed > 0 && cargoMode === 'hold_transport'
+        ? `${ship.name} is vertrokken van ${originName} naar ${destName} met ${holdUsed} containers aan boord (${plan.durationHours}u).`
+        : `${ship.name} is leeg uitgevaren van ${originName} naar ${destName} (${plan.durationHours}u).`
     );
   } else {
     ship.pendingVoyage = pending;

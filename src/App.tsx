@@ -61,6 +61,7 @@ import {
   type MapLabelSettings,
   saveMapLabelSettings,
 } from './shared/mapLabels';
+import { getGameDayNumber } from './shared/dailyMarket';
 import {
   getLocalActiveSession,
   localGameAction,
@@ -217,6 +218,27 @@ export default function App() {
     let cancelled = false;
 
     async function restoreSession() {
+      const isStaticGithubPages =
+        typeof window !== 'undefined' && /\.github\.io$/i.test(window.location.hostname);
+
+      const tryRestoreLocal = () => {
+        const localSession = getLocalActiveSession();
+        if (!cancelled && localSession) {
+          setIsLocalMode(true);
+          setToken(localSession.token);
+          setUser(localSession.user);
+          setCompany(localSession.company);
+          setParty(localSession.party || null);
+          setPortMarkets(localSession.portMarkets || []);
+        }
+      };
+
+      if (isStaticGithubPages) {
+        tryRestoreLocal();
+        if (!cancelled) setAuthChecking(false);
+        return;
+      }
+
       try {
         const res = await fetch('/api/auth/me', {
           method: 'GET',
@@ -225,7 +247,8 @@ export default function App() {
         });
         const contentType = res.headers.get('content-type') || '';
         if (!contentType.includes('application/json')) {
-          throw new Error('NO_BACKEND');
+          tryRestoreLocal();
+          return;
         }
         if (res.ok) {
           const data = await res.json();
@@ -238,18 +261,8 @@ export default function App() {
             setPortMarkets(data.portMarkets || []);
           }
         }
-      } catch (err) {
-        if (err instanceof Error && err.message === 'NO_BACKEND') {
-          const localSession = getLocalActiveSession();
-          if (!cancelled && localSession) {
-            setIsLocalMode(true);
-            setToken(localSession.token);
-            setUser(localSession.user);
-            setCompany(localSession.company);
-            setParty(localSession.party || null);
-            setPortMarkets(localSession.portMarkets || []);
-          }
-        }
+      } catch {
+        tryRestoreLocal();
       } finally {
         if (!cancelled) {
           setAuthChecking(false);
@@ -443,6 +456,22 @@ export default function App() {
 
   const handleRefuel = async (shipId: string) => {
     await apiPost('/api/game/ship/refuel', { shipId });
+  };
+
+  const handleBuyMarketGood = async (
+    shipId: string,
+    goodId: string,
+    amount: number | 'max'
+  ) => {
+    await apiPost('/api/game/market/buy', { shipId, goodId, amount });
+  };
+
+  const handleSellMarketGood = async (
+    shipId: string,
+    goodId: string,
+    amount: number | 'max'
+  ) => {
+    await apiPost('/api/game/market/sell', { shipId, goodId, amount });
   };
 
   const handleStartVoyage = async (
@@ -773,6 +802,10 @@ export default function App() {
             <span className="text-amber-700/80 dark:text-amber-300/80 font-medium">rep</span>
           </span>
 
+          <span className="px-2.5 py-1 rounded-xl bg-violet-50 dark:bg-violet-500/15 border border-violet-200 dark:border-violet-500/30 text-violet-800 dark:text-violet-300 font-bold">
+            Speldag {getGameDayNumber(company.simElapsedHours || 0)}
+          </span>
+
           <span className="px-2.5 py-1 rounded-xl bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-medium">
             {party
               ? `Party: ${party.name} (${party.mode === 'fresh_start' ? 'Start bij nul' : 'Eigen vloot'})`
@@ -1007,6 +1040,7 @@ export default function App() {
                 <RoutePlannerPanel
                   ship={selectedShip}
                   balance={company.balance}
+                  simElapsedHours={company.simElapsedHours || 0}
                   builtPorts={company.ports || EMPTY_BUILT_PORTS}
                   customPorts={company.customPorts || EMPTY_PORTS}
                   customRigs={company.customRigs || EMPTY_RIGS}
@@ -1375,8 +1409,13 @@ export default function App() {
 
       {dailyMarketOpen && (
         <DailyMarketModal
+          balance={company.balance}
+          simElapsedHours={company.simElapsedHours || 0}
+          ship={selectedShip}
           customPorts={company.customPorts || EMPTY_PORTS}
           initialPortId={selectedShip?.currentPortId || selectedPortId}
+          onBuyGood={handleBuyMarketGood}
+          onSellGood={handleSellMarketGood}
           onSelectDestination={(portId) => {
             setSelectedPortId(portId);
             setSidebarTab('route');

@@ -1,6 +1,6 @@
 import { computeWaterRoute } from './waterPathfinder.ts';
 import {
-  getMarketDayKey,
+  getGameDayKey,
   getPortGoodQuote,
   type MarketStatus,
   type MarketTrend,
@@ -86,6 +86,7 @@ export interface CargoBatch {
 
 export type VoyageCargoMode =
   | 'freight'
+  | 'hold_transport'
   | 'food_supply'
   | 'oil_trade'
   | 'empty_reposition';
@@ -224,6 +225,7 @@ export interface PlayerShip {
   activityDurationHours: number;
   assignedStationId: string | null;
   pendingVoyage: ActiveVoyage | null;
+  cargoHold: Record<string, number>; // gekochte containers aan boord (blijven tot speler verkoopt)
   totalVoyages: number;
   totalProfit: number;
 }
@@ -255,6 +257,7 @@ export interface CompanyState {
   totalEarnings: number;
   totalContainersDelivered: number;
   piratesRepelled: number;
+  simElapsedHours?: number; // verstreken speluren (elke 24u = nieuwe speldag)
   lastTickMs: number;
 }
 
@@ -1480,6 +1483,46 @@ export function getShipMaxContainers(ship: PlayerShip): number {
   return Math.min(spec.maxContainers, spec.baseContainers + ship.upgrades.containers);
 }
 
+export function sanitizeCargoHold(
+  hold: Record<string, number> | undefined | null,
+  maxContainers?: number
+): Record<string, number> {
+  const clean: Record<string, number> = {};
+  if (!hold || typeof hold !== 'object') return clean;
+  const validIds = new Set(TRADE_GOODS.map((g) => g.id));
+  let total = 0;
+  for (const [goodId, rawQty] of Object.entries(hold)) {
+    if (!validIds.has(goodId)) continue;
+    let qty = Math.max(0, Math.floor(Number.isFinite(Number(rawQty)) ? Number(rawQty) : 0));
+    if (qty <= 0) continue;
+    if (typeof maxContainers === 'number' && Number.isFinite(maxContainers)) {
+      const capLeft = Math.max(0, Math.floor(maxContainers) - total);
+      if (capLeft <= 0) break;
+      qty = Math.min(qty, capLeft);
+    }
+    if (qty > 0) {
+      clean[goodId] = qty;
+      total += qty;
+    }
+  }
+  return clean;
+}
+
+export function getShipUsedCargo(ship: PlayerShip): number {
+  const hold = ship.cargoHold;
+  if (!hold || typeof hold !== 'object') return 0;
+  let sum = 0;
+  for (const rawQty of Object.values(hold)) {
+    const qty = Number(rawQty);
+    if (Number.isFinite(qty) && qty > 0) sum += Math.floor(qty);
+  }
+  return Math.max(0, sum);
+}
+
+export function getShipFreeCargo(ship: PlayerShip): number {
+  return Math.max(0, getShipMaxContainers(ship) - getShipUsedCargo(ship));
+}
+
 export function getShipSpeedKnots(ship: PlayerShip): number {
   const spec = SHIP_CLASSES[ship.classId];
   return Number((spec.baseSpeedKnots + ship.upgrades.speed * 1.5).toFixed(1));
@@ -1737,19 +1780,15 @@ export function generateCargoOffers(
   customDayKey?: string
 ): CargoOffer[] {
   if (originPortId === destinationPortId || distanceNm <= 0) return [];
-  const dayKey = customDayKey || getMarketDayKey();
+  const dayKey = customDayKey || getGameDayKey(1);
   const originRef = { id: originPortId, name: originPortId, lon: 0, lat: 0 };
   const destRef = { id: destinationPortId, name: destinationPortId, lon: 0, lat: 0 };
-  const distKm = distanceNm * NM_TO_KM;
 
   const offers: CargoOffer[] = TRADE_GOODS.map((good) => {
     const originQ = getPortGoodQuote(originRef, good.id, dayKey);
     const destQ = getPortGoodQuote(destRef, good.id, dayKey);
-    const distBonus = Math.round(
-      good.basePrice * (0.52 + Math.min(3.9, distKm / 2600))
-    );
     const buyPricePerContainer = originQ.buyPrice;
-    const payoutPerContainer = destQ.sellPrice + distBonus;
+    const payoutPerContainer = destQ.sellPrice;
     const marginPerContainer = payoutPerContainer - buyPricePerContainer;
     const containers = originQ.availableContainers;
 
@@ -1898,7 +1937,7 @@ export function createStarterShip(
     name,
     classId: 'coaster',
     currentPortId: portId,
-    fuelLiters: 60,
+    fuelLiters: SHIP_CLASSES.coaster.fuelCapacityLiters,
     hullIntegrity: 100,
     upgrades: {
       containers: 0,
@@ -1920,6 +1959,7 @@ export function createStarterShip(
     activityDurationHours: 0.1,
     assignedStationId: null,
     pendingVoyage: null,
+    cargoHold: {},
     totalVoyages: 0,
     totalProfit: 0,
   };
@@ -1949,12 +1989,13 @@ export function createInitialCompanyState(companyName: string): CompanyState {
         id: 'log-init',
         timestampMs: Date.now(),
         type: 'voyage',
-        message: `${companyName} opgericht met 1 Kleine Standplaats en 1 Kustvaarder (5/20 containers · 60 L) in Rotterdam.`,
+        message: `${companyName} opgericht met 1 Kleine Standplaats en 1 Kustvaarder (5/20 containers · ${SHIP_CLASSES.coaster.fuelCapacityLiters.toLocaleString('nl-NL')} L) in Rotterdam.`,
       },
     ],
     totalEarnings: 0,
     totalContainersDelivered: 0,
     piratesRepelled: 0,
+    simElapsedHours: 0,
     lastTickMs: Date.now(),
   };
 }
@@ -1977,10 +2018,19 @@ export function formatEurDecimal(amount: number): string {
 }
 
 export function formatDurationHours(hours: number): string {
-  const totalMinutes = Math.round(hours * 60);
+  const totalMinutes = Math.round(Math.max(0, hours) * 60);
   const h = Math.floor(totalMinutes / 60);
   const m = totalMinutes % 60;
   if (h === 0) return `${m}m`;
   if (m === 0) return `${h}u`;
   return `${h}u ${m}m`;
+}
+
+export function formatDurationDays(hours: number): string {
+  const safeHours = Math.max(0, Number.isFinite(hours) ? hours : 0);
+  const days = safeHours / 24;
+  return `${days.toLocaleString('nl-NL', {
+    minimumFractionDigits: days < 1 ? 2 : 1,
+    maximumFractionDigits: days < 1 ? 2 : 1,
+  })} ${Math.abs(days - 1) < 0.05 ? 'dag' : 'dagen'}`;
 }

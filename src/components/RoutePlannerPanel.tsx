@@ -22,6 +22,7 @@ import {
   computePortOccupancy,
   computeVoyagePlan,
   DEPTH_SPECS,
+  formatDurationDays,
   formatDurationHours,
   formatEur,
   formatEurDecimal,
@@ -35,10 +36,12 @@ import {
   getOilTradeOffers,
   getRemainingRigFoodQuota,
   getRequiredDepthForSize,
+  getShipFreeCargo,
   getShipFuelPerKm,
   getShipMaxContainers,
   getShipSpeedKnots,
   getShipTankCapacity,
+  getShipUsedCargo,
   MAP_REFUEL_PRICE_PER_LITER,
   NM_TO_KM,
   OIL_RIG_FOOD_MAX_CONTAINERS,
@@ -54,10 +57,12 @@ import {
   SHIP_CLASSES,
   shipClassToSize,
 } from '../shared/maritime';
+import { getGameDayKey, getGameDayNumber, TRADE_GOODS } from '../shared/dailyMarket';
 
 interface RoutePlannerPanelProps {
   ship: PlayerShip | undefined;
   balance: number;
+  simElapsedHours: number;
   builtPorts: Record<string, BuiltPort>;
   customPorts: PortCity[];
   customRigs: OilRig[];
@@ -85,6 +90,7 @@ interface RoutePlannerPanelProps {
 export function RoutePlannerPanel({
   ship,
   balance,
+  simElapsedHours,
   builtPorts,
   customPorts,
   customRigs,
@@ -214,6 +220,9 @@ export function RoutePlannerPanel({
 
   const planDistanceNm = plan?.distanceNm ?? 0;
 
+  const gameDay = getGameDayNumber(simElapsedHours);
+  const gameDayKey = getGameDayKey(gameDay);
+
   const offers: CargoOffer[] = useMemo(() => {
     if (!ship?.currentPortId || planDistanceNm <= 0 || !originLoc || !destLoc) return [];
     if (routeMode === 'to_public_rig' && originLoc.kind === 'port' && destLoc.rig) {
@@ -224,24 +233,18 @@ export function RoutePlannerPanel({
       return getOilTradeOffers(originLoc.rig, destLoc.id, planDistanceNm);
     }
     if (routeMode === 'port_to_port') {
-      return generateCargoOffers(ship.currentPortId, destPortId, planDistanceNm);
+      return generateCargoOffers(ship.currentPortId, destPortId, planDistanceNm, gameDayKey);
     }
     return [];
-  }, [ship?.currentPortId, destPortId, planDistanceNm, originLoc, destLoc, routeMode, foodQuota]);
+  }, [ship?.currentPortId, destPortId, planDistanceNm, originLoc, destLoc, routeMode, foodQuota, gameDayKey]);
 
-  const routeOfferKey = `${ship?.currentPortId || ''}|${destPortId}|${routeMode}|${offers.map((o) => o.id).join(',')}`;
+  const routeOfferKey = `${ship?.currentPortId || ''}|${destPortId}|${routeMode}|${gameDayKey}|${offers.map((o) => o.id).join(',')}`;
 
-  // Auto-select first cargo offer only when the route or offer set actually changes
+  // Clear offer selection when changing routes so hold cargo is never accidentally blocked
   useEffect(() => {
     if (lastRouteOfferKeyRef.current === routeOfferKey) return;
     lastRouteOfferKeyRef.current = routeOfferKey;
-    setSelectedOfferIds((prev) => {
-      const next = offers.length > 0 ? [offers[0].id] : [];
-      if (prev.length === next.length && prev.every((id, idx) => id === next[idx])) {
-        return prev;
-      }
-      return next;
-    });
+    setSelectedOfferIds([]);
   }, [routeOfferKey, offers]);
 
   if (!ship) {
@@ -482,10 +485,19 @@ export function RoutePlannerPanel({
   const originSupports = !currentBuilt || canPortHandleShip(currentBuilt, ship.classId);
   const destSupports = !destBuilt || canPortHandleShip(destBuilt, ship.classId);
 
+  const holdUsed = getShipUsedCargo(ship);
+  const holdFree = getShipFreeCargo(ship);
+  const holdEntries = Object.entries(ship.cargoHold || {})
+    .map(([goodId, qty]) => {
+      const good = TRADE_GOODS.find((g) => g.id === goodId);
+      return { goodId, name: good?.name || goodId, qty: Math.max(0, Math.floor(qty)) };
+    })
+    .filter((entry) => entry.qty > 0);
+
   const maxLoadCap =
     routeMode === 'to_public_rig' && foodQuota
-      ? Math.min(maxContainers, foodQuota.remaining)
-      : maxContainers;
+      ? Math.min(holdFree, foodQuota.remaining)
+      : holdFree;
 
   let loadedContainers = 0;
   let totalPayout = 0;
@@ -517,26 +529,17 @@ export function RoutePlannerPanel({
 
   const upfrontCost = originFees.loadingFee + oilPurchaseCost + cargoPurchaseCost;
   const netProfit = totalPayout - upfrontCost - destFees.unloadingFee;
-  const emptyAllowed =
-    routeMode === 'fuel_trip' ||
-    routeMode === 'to_own_rig' ||
-    routeMode === 'to_public_rig' ||
-    routeMode === 'from_own_rig' ||
-    routeMode === 'from_public_rig';
 
-  const hasValidCargoSelection =
-    routeMode === 'port_to_port'
-      ? selectedOfferIds.length > 0 && loadedContainers > 0
-      : emptyAllowed;
+  // Player may depart carrying cargoHold, empty, or with contract offers
+  const hasValidCargoSelection = true;
 
-  const hasAnyFuel = ship.fuelLiters > 0;
   const hasEnoughFuelForAll = plan ? ship.fuelLiters >= plan.fuelLiters : false;
   const canSail =
     Boolean(plan) &&
     Boolean(plan?.withinShipRange) &&
     originSupports &&
     destSupports &&
-    hasAnyFuel &&
+    hasEnoughFuelForAll &&
     balance >= upfrontCost &&
     hasValidCargoSelection &&
     !busy;
@@ -687,6 +690,41 @@ export function RoutePlannerPanel({
             </div>
           )}
         </div>
+
+        {/* Cargo Hold Summary */}
+        <div className="pt-2 border-t border-slate-200 dark:border-slate-800/80 space-y-2 text-xs tabular-nums">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-600 dark:text-slate-300 font-bold flex items-center gap-1.5">
+              <Box className="w-3.5 h-3.5 text-amber-500" />
+              Ruim: {holdUsed}/{maxContainers} ({holdFree} vrij)
+            </span>
+            {originLoc.kind === 'port' && onOpenDailyMarket && (
+              <button
+                type="button"
+                onClick={onOpenDailyMarket}
+                className="px-2.5 py-1 rounded-lg bg-violet-500 hover:bg-violet-400 border-b-2 border-violet-700 text-[11px] font-bold text-white cursor-pointer"
+              >
+                Markt &amp; Handel
+              </button>
+            )}
+          </div>
+          {holdEntries.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {holdEntries.map((item) => (
+                <span
+                  key={item.goodId}
+                  className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                >
+                  {item.qty}× {item.name}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Ruim is leeg. Koop goederen in de Dagmarkt om ze elders duurder te verkopen.
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Destination Selector */}
@@ -825,30 +863,42 @@ export function RoutePlannerPanel({
       {/* Route Analysis */}
       {plan && (
         <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 space-y-2 text-xs tabular-nums">
-          <div className="flex justify-between">
-            <span className="text-slate-500 dark:text-slate-400">Afstand &amp; Vaartijd</span>
-            <span className="text-slate-900 dark:text-white font-mono font-bold">
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500 dark:text-slate-400">Afstand</span>
+            <span className="text-slate-900 dark:text-white font-mono font-bold text-right">
               {Math.round(plan.distanceNm * NM_TO_KM).toLocaleString('nl-NL')} km (
-              {plan.distanceNm.toLocaleString('nl-NL')} nm) ·{' '}
-              {formatDurationHours(plan.durationHours)}
+              {plan.distanceNm.toLocaleString('nl-NL')} nm)
             </span>
           </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500 dark:text-slate-400">Benodigde brandstof</span>
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500 dark:text-slate-400">Reistijd</span>
+            <span className="text-slate-900 dark:text-white font-mono font-bold text-right">
+              {formatDurationDays(plan.durationHours)} ({formatDurationHours(plan.durationHours)})
+            </span>
+          </div>
+          <div className="flex justify-between gap-2">
+            <span className="text-slate-500 dark:text-slate-400">Brandstofverbruik</span>
             <span
-              className={`font-mono font-bold ${
-                !hasAnyFuel
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : hasEnoughFuelForAll
-                    ? 'text-emerald-600 dark:text-emerald-400'
-                    : 'text-amber-600 dark:text-amber-400'
+              className={`font-mono font-bold text-right ${
+                hasEnoughFuelForAll
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
               }`}
             >
               {Math.round(plan.fuelLiters).toLocaleString('nl-NL')} L (
-              {getShipFuelPerKm(ship).toFixed(0)} L/km){' '}
-              {!hasAnyFuel ? '(Tank leeg!)' : !hasEnoughFuelForAll ? '(Bijna leeg)' : ''}
+              {getShipFuelPerKm(ship).toFixed(0)} L/km)
             </span>
           </div>
+          {!hasEnoughFuelForAll && (
+            <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700/60 text-rose-800 dark:text-rose-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Niet genoeg brandstof om te vertrekken! Nodig:{' '}
+                <strong>{Math.ceil(plan.fuelLiters).toLocaleString('nl-NL')} L</strong>, aanwezig:{' '}
+                <strong>{Math.floor(ship.fuelLiters).toLocaleString('nl-NL')} L</strong>. Tank eerst bij.
+              </span>
+            </div>
+          )}
 
           {!plan.withinShipRange && (
             <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700/60 text-rose-800 dark:text-rose-200 flex items-start gap-2">
@@ -1020,14 +1070,9 @@ export function RoutePlannerPanel({
                               Goedkoop
                             </span>
                           )}
-                          {offer.destStatus === 'tekort' && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/25 text-[9px] font-bold text-amber-800 dark:text-amber-200">
-                              Tekort!
-                            </span>
-                          )}
                           {offer.destStatus === 'hoog_vraag' && (
-                            <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-500/20 text-[9px] font-bold text-sky-700 dark:text-sky-300">
-                              Hoge vraag
+                            <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-500/20 text-[9px] font-bold text-rose-700 dark:text-rose-300">
+                              Veel vraag
                             </span>
                           )}
                         </div>
@@ -1107,13 +1152,17 @@ export function RoutePlannerPanel({
             <span>
               {busy
                 ? 'Vertrek starten...'
-                : loadedContainers === 0
-                  ? 'Leeg Uitvaren (Tanken / Repositioneren)'
-                  : routeMode === 'to_public_rig'
-                    ? 'Voedsel Laden & Uitvaren!'
-                    : routeMode === 'from_own_rig'
-                      ? 'Ruwe Olie Inkopen & Uitvaren!'
-                      : 'Laden & Uitvaren!'}
+                : !hasEnoughFuelForAll
+                  ? 'Te weinig brandstof om te vertrekken'
+                  : loadedContainers === 0
+                    ? holdUsed > 0
+                      ? `Uitvaren met lading (${holdUsed} containers)`
+                      : 'Leeg Uitvaren (Tanken / Repositioneren)'
+                    : routeMode === 'to_public_rig'
+                      ? 'Voedsel Laden & Uitvaren!'
+                      : routeMode === 'from_own_rig'
+                        ? 'Ruwe Olie Inkopen & Uitvaren!'
+                        : 'Laden & Uitvaren!'}
             </span>
           </button>
         </div>

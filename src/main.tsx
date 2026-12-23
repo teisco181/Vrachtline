@@ -46,8 +46,41 @@ class AppErrorBoundary extends React.Component<
   }
 }
 
-createRoot(document.getElementById('root')!).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>
-);
+function showFatalBootError(message: string) {
+  const root = document.getElementById('root');
+  if (!root || root.hasChildNodes()) return;
+  root.innerHTML =
+    '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#09131d;color:#f1f5f9;font-family:system-ui,sans-serif;">' +
+    '<div style="max-width:440px;width:100%;padding:24px;border-radius:12px;border:1px solid #334155;background:#0f1c29;">' +
+    '<h1 style="font-size:18px;font-weight:700;margin:0 0 10px 0;">Vrachtline kon niet laden</h1>' +
+    '<p style="font-size:13px;color:#cbd5e1;line-height:1.5;margin:0 0 16px 0;"></p>' +
+    '<button type="button" onclick="window.location.reload()" style="padding:8px 16px;border:0;border-radius:8px;background:#f59e0b;color:#020617;font-size:13px;font-weight:700;cursor:pointer;">Opnieuw proberen</button>' +
+    '</div></div>';
+  const p = root.querySelector('p');
+  if (p) p.textContent = message;
+}
+
+window.addEventListener('error', (event) => {
+  if (event?.message) showFatalBootError(event.message);
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event?.reason;
+  const msg = reason instanceof Error ? reason.message : String(reason || '');
+  if (msg) showFatalBootError(msg);
+});
+
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  try {
+    createRoot(rootEl).render(
+      <AppErrorBoundary>
+        <App />
+      </AppErrorBoundary>
+    );
+  } catch (err) {
+    showFatalBootError(
+      err instanceof Error ? err.message : 'Onbekende opstartfout in de browser.'
+    );
+  }
+}

@@ -34,5 +34,19 @@
     </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      window.setTimeout(function () {
+        var r = document.getElementById('root');
+        if (r && !r.hasChildNodes()) {
+          r.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#09131d;color:#f1f5f9;font-family:system-ui,sans-serif;">' +
+            '<div style="max-width:460px;width:100%;padding:24px;border-radius:14px;border:1px solid #334155;background:#0f1c29;line-height:1.55;">' +
+            '<h1 style="font-size:18px;font-weight:700;margin:0 0 10px 0;">Vrachtline wacht op de GitHub Pages build</h1>' +
+            '<p style="font-size:13px;color:#cbd5e1;margin:0 0 10px 0;">De pagina kon niet automatisch opstarten omdat waarschijnlijk de ongebouwde broncode wordt geserveerd.</p>' +
+            '<p style="font-size:13px;color:#fbbf24;margin:0;">Ga in je GitHub-repository naar <strong>Settings → Pages → Build and deployment → Source</strong> en kies <strong>GitHub Actions</strong>. Voer daarna de workflow opnieuw uit.</p>' +
+            '</div></div>';
+        }
+      }, 2500);
+    </script>
   </body>
 </html>

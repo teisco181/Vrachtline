@@ -25,9 +25,15 @@ jobs:
         with:
           node-version: 22
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --no-audit --no-fund --legacy-peer-deps
       - name: Build static bundle
         run: npm run build
+      - name: Prepare GitHub Pages artifact
+        run: |
+          touch dist/.nojekyll
+          cp dist/index.html dist/404.html
+          test -f dist/index.html
+          grep -q './assets/' dist/index.html
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact
