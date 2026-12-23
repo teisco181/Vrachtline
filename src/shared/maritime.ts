@@ -1,3 +1,12 @@
+import { computeWaterRoute } from './waterPathfinder.ts';
+import {
+  getMarketDayKey,
+  getPortGoodQuote,
+  type MarketStatus,
+  type MarketTrend,
+  TRADE_GOODS,
+} from './dailyMarket.ts';
+
 export type ShipClassId = 'coaster' | 'handimax' | 'panamax' | 'ulcv';
 
 export type ShipSizeCategory = 'small' | 'medium' | 'large';
@@ -31,6 +40,7 @@ export interface PortCity {
   pirateRiskZone: boolean;
   description: string;
   isCustom?: boolean;
+  hasFuel?: boolean;
 }
 
 export interface SeaWaypoint {
@@ -74,6 +84,41 @@ export interface CargoBatch {
   payoutTotal: number;
 }
 
+export type VoyageCargoMode =
+  | 'freight'
+  | 'food_supply'
+  | 'oil_trade'
+  | 'empty_reposition';
+
+export interface OilRig {
+  id: string;
+  name: string;
+  region: string;
+  lon: number;
+  lat: number;
+  isCustom: boolean;
+  pirateRiskZone?: boolean;
+  maxFoodCapacity: number; // 120 voor spel-boorplatform, 0 voor eigen boorplatform
+  oilBuyPricePerContainer: number; // 0 voor spel-boorplatform, €220/TEU voor eigen boorplatform
+  description: string;
+}
+
+export interface FuelStation {
+  id: string;
+  name: string;
+  region: string;
+  lon: number;
+  lat: number;
+  isCustom: boolean;
+  pirateRiskZone?: boolean;
+  description: string;
+}
+
+export interface RigFoodTrackerEntry {
+  deliveredContainers: number;
+  remainingResetHours: number;
+}
+
 export interface ActiveVoyage {
   id: string;
   originPortId: string;
@@ -93,6 +138,8 @@ export interface ActiveVoyage {
     speedMultiplier: number;
     fuelMultiplier: number;
   };
+  cargoMode?: VoyageCargoMode;
+  purchaseCostPaid?: number;
   loadingFeePaid?: number;
   eventChecked: boolean;
   eventTriggered: boolean;
@@ -197,6 +244,9 @@ export interface CompanyState {
   timeScale: number; // 1, 60, 600, 1800
   ports: Record<string, BuiltPort>;
   customPorts: PortCity[];
+  customRigs: OilRig[];
+  customFuelStations: FuelStation[];
+  rigFoodTracker: Record<string, RigFoodTrackerEntry>;
   ownedRefuelStations: Record<string, boolean>;
   standplaatsen: StandplaatsenPool;
   ships: PlayerShip[];
@@ -246,6 +296,9 @@ export interface PartyMemberSummary {
     destinationPortId: string | null;
     progress: number;
   }[];
+  ports?: { id: string; name: string; lon: number; lat: number }[];
+  rigs?: { id: string; name: string; lon: number; lat: number }[];
+  fuelStations?: { id: string; name: string; lon: number; lat: number }[];
 }
 
 export interface PartySummary {
@@ -288,19 +341,21 @@ export const PLAYER_COLORS = [
   '#FACC15', // Yellow
 ];
 
+export const NM_TO_KM = 1.852;
+
 export const SHIP_CLASSES: Record<ShipClassId, ShipClassSpec> = {
   coaster: {
     id: 'coaster',
     name: 'Kustvaarder',
-    subtitle: 'Klein vrachtschip (max 20 containers · 60 L brandstof)',
+    subtitle: 'Klein vrachtschip (max 20 containers · 10–14 kn · 15–25 L/km · 60.000 L)',
     price: 120000,
     baseContainers: 5,
     maxContainers: 20,
     slotBaseCost: 2800,
     maxUpgradeLevel: 6,
-    baseSpeedKnots: 14,
-    fuelCapacityLiters: 60,
-    fuelPerNm: 0.058,
+    baseSpeedKnots: 12,
+    fuelCapacityLiters: 60000,
+    fuelPerNm: Number((20 * NM_TO_KM).toFixed(2)), // 20 L/km (~10.600 L/dag)
     maxVoyageHours: 6,
     baseSecurityGuards: 2,
     color: '#2DD4BF',
@@ -308,15 +363,15 @@ export const SHIP_CLASSES: Record<ShipClassId, ShipClassSpec> = {
   handimax: {
     id: 'handimax',
     name: 'Handimax Vrachtschip',
-    subtitle: 'Normaal vrachtschip (max 80 containers · 230 L brandstof)',
+    subtitle: 'Gemiddeld vrachtschip (max 80 containers · 14–18 kn · 45–95 L/km · 450.000 L)',
     price: 380000,
     baseContainers: 20,
     maxContainers: 80,
     slotBaseCost: 3400,
     maxUpgradeLevel: 6,
-    baseSpeedKnots: 17,
-    fuelCapacityLiters: 230,
-    fuelPerNm: 0.072,
+    baseSpeedKnots: 16,
+    fuelCapacityLiters: 450000,
+    fuelPerNm: Number((70 * NM_TO_KM).toFixed(2)), // 70 L/km (~50.000 L/dag)
     maxVoyageHours: 16,
     baseSecurityGuards: 3,
     color: '#38BDF8',
@@ -324,15 +379,15 @@ export const SHIP_CLASSES: Record<ShipClassId, ShipClassSpec> = {
   panamax: {
     id: 'panamax',
     name: 'Panamax Containerreus',
-    subtitle: 'Groot vrachtschip (max 160 containers · 1000 L brandstof)',
+    subtitle: 'Groot vrachtschip (max 160 containers · 16–22 kn · 150–260+ L/km · 1.800.000 L)',
     price: 950000,
     baseContainers: 50,
     maxContainers: 160,
     slotBaseCost: 4800,
     maxUpgradeLevel: 6,
-    baseSpeedKnots: 21,
-    fuelCapacityLiters: 1000,
-    fuelPerNm: 0.095,
+    baseSpeedKnots: 19,
+    fuelCapacityLiters: 1800000,
+    fuelPerNm: Number((165 * NM_TO_KM).toFixed(2)), // 165 L/km (~139.000 L/dag)
     maxVoyageHours: 26,
     baseSecurityGuards: 4,
     color: '#F59E0B',
@@ -340,26 +395,109 @@ export const SHIP_CLASSES: Record<ShipClassId, ShipClassSpec> = {
   ulcv: {
     id: 'ulcv',
     name: 'ULCV Vlaggenschip',
-    subtitle: 'Groot vrachtschip (max 160 containers · 1000 L · tot 36u)',
+    subtitle: 'Groot vrachtschip (max 160 containers · 16–22 kn · 150–260+ L/km · 3.200.000 L)',
     price: 2400000,
     baseContainers: 80,
     maxContainers: 160,
     slotBaseCost: 5600,
     maxUpgradeLevel: 6,
-    baseSpeedKnots: 24,
-    fuelCapacityLiters: 1000,
-    fuelPerNm: 0.105,
+    baseSpeedKnots: 21,
+    fuelCapacityLiters: 3200000,
+    fuelPerNm: Number((235 * NM_TO_KM).toFixed(2)), // 235 L/km (~219.000 L/dag)
     maxVoyageHours: 36,
     baseSecurityGuards: 6,
     color: '#FB7185',
   },
 };
 
-export const MAP_REFUEL_PRICE_PER_LITER = 3.0;
+export const MAP_REFUEL_PRICE_PER_LITER = 0.65;
 export const OWNED_REFUEL_DISCOUNT_RATIO = 0.2;
 export const OWNED_REFUEL_PRICE_PER_LITER = Number(
   (MAP_REFUEL_PRICE_PER_LITER * OWNED_REFUEL_DISCOUNT_RATIO).toFixed(2)
-); // €0,60 per liter (20% van €3,00)
+); // €0,13 per liter (20% van €0,65)
+
+export const OIL_RIG_BUILD_COST = 950000;
+export const OIL_RIG_FOOD_MAX_CONTAINERS = 120;
+export const OIL_RIG_FOOD_RESET_HOURS = 3;
+export const OIL_RIG_OIL_BUY_PRICE_PER_CONTAINER = 220;
+export const FUEL_STATION_BUILD_COST = 195000;
+
+export const PUBLIC_FUEL_STATIONS: FuelStation[] = [];
+
+export const PUBLIC_OIL_RIGS: OilRig[] = [
+  {
+    id: 'rig_mid_atlantic_north',
+    name: 'Mid-Atlantisch Platform Noord',
+    region: 'Noord-Atlantische Oceaan',
+    lon: -38.5,
+    lat: 36.2,
+    isCustom: false,
+    maxFoodCapacity: OIL_RIG_FOOD_MAX_CONTAINERS,
+    oilBuyPricePerContainer: 0,
+    description:
+      'Publiek boorplatform midden op de Noord-Atlantische Oceaan. Tanken tegen normaal tarief (€0,65/L) en voedselmiddelen leveren (max reset na 3 uur).',
+  },
+  {
+    id: 'rig_mid_atlantic_south',
+    name: 'Mid-Atlantisch Platform Zuid',
+    region: 'Zuid-Atlantische Oceaan',
+    lon: -14.5,
+    lat: -19.5,
+    isCustom: false,
+    maxFoodCapacity: OIL_RIG_FOOD_MAX_CONTAINERS,
+    oilBuyPricePerContainer: 0,
+    description:
+      'Publiek boorplatform midden op de Zuid-Atlantische Oceaan. Tanken tegen normaal tarief (€0,65/L) en voedselmiddelen leveren (max reset na 3 uur).',
+  },
+  {
+    id: 'rig_mid_indian',
+    name: 'Indische Oceaan Platform',
+    region: 'Indische Oceaan',
+    lon: 74.5,
+    lat: -14.2,
+    isCustom: false,
+    maxFoodCapacity: OIL_RIG_FOOD_MAX_CONTAINERS,
+    oilBuyPricePerContainer: 0,
+    description:
+      'Publiek boorplatform midden op de Indische Oceaan. Tanken tegen normaal tarief (€0,65/L) en voedselmiddelen leveren (max reset na 3 uur).',
+  },
+  {
+    id: 'rig_mid_pacific_north',
+    name: 'Stille Oceaan Platform Noord',
+    region: 'Noord-Stille Oceaan',
+    lon: -148.0,
+    lat: 31.0,
+    isCustom: false,
+    maxFoodCapacity: OIL_RIG_FOOD_MAX_CONTAINERS,
+    oilBuyPricePerContainer: 0,
+    description:
+      'Publiek boorplatform midden op de Noord-Stille Oceaan. Tanken tegen normaal tarief (€0,65/L) en voedselmiddelen leveren (max reset na 3 uur).',
+  },
+  {
+    id: 'rig_mid_pacific_south',
+    name: 'Stille Oceaan Platform Zuid',
+    region: 'Zuid-Stille Oceaan',
+    lon: -135.0,
+    lat: -34.0,
+    isCustom: false,
+    maxFoodCapacity: OIL_RIG_FOOD_MAX_CONTAINERS,
+    oilBuyPricePerContainer: 0,
+    description:
+      'Publiek boorplatform midden op de Zuid-Stille Oceaan. Tanken tegen normaal tarief (€0,65/L) en voedselmiddelen leveren (max reset na 3 uur).',
+  },
+  {
+    id: 'rig_mid_pacific_west',
+    name: 'West-Pacific Platform',
+    region: 'West-Stille Oceaan',
+    lon: 162.0,
+    lat: 14.5,
+    isCustom: false,
+    maxFoodCapacity: OIL_RIG_FOOD_MAX_CONTAINERS,
+    oilBuyPricePerContainer: 0,
+    description:
+      'Publiek boorplatform midden in de West-Stille Oceaan. Tanken tegen normaal tarief (€0,65/L) en voedselmiddelen leveren (max reset na 3 uur).',
+  },
+];
 
 export const PORT_TIER_SPECS: Record<
   PortTier,
@@ -700,162 +838,141 @@ export function computePortOccupancy(builtPort: BuiltPort, ships: PlayerShip[]) 
 }
 
 export const PORTS: PortCity[] = [
+  // Europa (6 — Rotterdam met tankstation)
   {
     id: 'rotterdam',
     name: 'Rotterdam',
     country: 'Nederland',
-    region: 'Noord-Europa',
-    lon: 4.48,
-    lat: 51.92,
+    region: 'Noordzee',
+    lon: 4.18,
+    lat: 51.96,
     baseFuelPrice: 520,
-    portFee: 1400,
+    portFee: 1100,
     pirateRiskZone: false,
-    description: 'Grootste diepzeehaven van Europa en thuishaven van Vrachtline.',
-  },
-  {
-    id: 'london',
-    name: 'Londen (Gateway)',
-    country: 'Verenigd Koninkrijk',
-    region: 'Noord-Europa',
-    lon: 0.45,
-    lat: 51.50,
-    baseFuelPrice: 545,
-    portFee: 1300,
-    pirateRiskZone: false,
-    description: 'Belangrijke Thames-terminal voor snelle Noordzee-ladingen.',
+    hasFuel: true,
+    description: 'Grootste haven van Europa aan de Noordzee. Goederenruil en tankstation (€0,65/L).',
   },
   {
     id: 'hamburg',
     name: 'Hamburg',
     country: 'Duitsland',
-    region: 'Noord-Europa',
-    lon: 9.99,
-    lat: 53.55,
-    baseFuelPrice: 530,
-    portFee: 1350,
+    region: 'Noordzee',
+    lon: 8.72,
+    lat: 53.87,
+    baseFuelPrice: 520,
+    portFee: 1050,
     pirateRiskZone: false,
-    description: 'Centraal knooppunt voor Duitse industrie en Baltische doorvoer.',
+    hasFuel: false,
+    description: 'Belangrijke Duitse handelshaven aan de Elbe-monding (alleen goederenruil).',
   },
   {
-    id: 'algeciras',
-    name: 'Algeciras',
+    id: 'londen',
+    name: 'Londen',
+    country: 'Verenigd Koninkrijk',
+    region: 'Noordzee',
+    lon: 0.52,
+    lat: 51.48,
+    baseFuelPrice: 520,
+    portFee: 1150,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Britse metropoolhaven aan de Theems (alleen goederenruil).',
+  },
+  {
+    id: 'marseille',
+    name: 'Marseille',
+    country: 'Frankrijk',
+    region: 'Middellandse Zee',
+    lon: 5.36,
+    lat: 43.29,
+    baseFuelPrice: 520,
+    portFee: 1000,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Grootste Franse zeehaven aan de Middellandse Zee (alleen goederenruil).',
+  },
+  {
+    id: 'barcelona',
+    name: 'Barcelona',
     country: 'Spanje',
     region: 'Middellandse Zee',
-    lon: -5.45,
-    lat: 36.13,
-    baseFuelPrice: 505,
-    portFee: 1200,
+    lon: 2.18,
+    lat: 41.38,
+    baseFuelPrice: 520,
+    portFee: 980,
     pirateRiskZone: false,
-    description: 'Strategische poort aan de Straat van Gibraltar.',
+    hasFuel: false,
+    description: 'Spaanse containerhaven aan de Middellandse Zee (alleen goederenruil).',
   },
   {
-    id: 'portsaid',
-    name: 'Port Said (Suez)',
-    country: 'Egypte',
-    region: 'Midden-Oosten',
-    lon: 32.30,
-    lat: 31.26,
-    baseFuelPrice: 490,
-    portFee: 2100,
+    id: 'genua',
+    name: 'Genua',
+    country: 'Italië',
+    region: 'Middellandse Zee',
+    lon: 8.93,
+    lat: 44.41,
+    baseFuelPrice: 520,
+    portFee: 1020,
     pirateRiskZone: false,
-    description: 'Noordelijke toegangspoort tot het Suezkanaal.',
+    hasFuel: false,
+    description: 'Italiaanse poort naar Zuid- en Midden-Europa (alleen goederenruil).',
   },
+
+  // Noord-Amerika (4 — New York met tankstation)
   {
-    id: 'dubai',
-    name: 'Dubai (Jebel Ali)',
-    country: 'VAE',
-    region: 'Midden-Oosten',
-    lon: 55.06,
-    lat: 25.01,
-    baseFuelPrice: 430,
-    portFee: 1900,
-    pirateRiskZone: true,
-    description: 'Goedkope bunkerbrandstof nabij drukke vaarroutes met verhoogd risico.',
-  },
-  {
-    id: 'mumbai',
-    name: 'Mumbai',
-    country: 'India',
-    region: 'Zuid-Azië',
-    lon: 72.88,
-    lat: 19.07,
-    baseFuelPrice: 510,
-    portFee: 1600,
-    pirateRiskZone: true,
-    description: 'Bruisende Indiase handelshaven voor textiel, chemie en machines.',
-  },
-  {
-    id: 'singapore',
-    name: 'Singapore',
-    country: 'Singapore',
-    region: 'Zuidoost-Azië',
-    lon: 103.82,
-    lat: 1.29,
-    baseFuelPrice: 475,
-    portFee: 2000,
-    pirateRiskZone: true,
-    description: 'Drukste overslaghaven ter wereld aan de Straat van Malakka.',
-  },
-  {
-    id: 'shanghai',
-    name: 'Shanghai',
-    country: 'China',
-    region: 'Oost-Azië',
-    lon: 121.47,
-    lat: 31.23,
-    baseFuelPrice: 515,
-    portFee: 2200,
-    pirateRiskZone: false,
-    description: 'Gigantische containerterminal voor hoogwaardige elektronica en goederen.',
-  },
-  {
-    id: 'tokyo',
-    name: 'Tokio',
-    country: 'Japan',
-    region: 'Oost-Azië',
-    lon: 139.77,
-    lat: 35.65,
-    baseFuelPrice: 570,
-    portFee: 2100,
-    pirateRiskZone: false,
-    description: 'Precisie-industrie en trans-Pacifische verbinding naar Amerika.',
-  },
-  {
-    id: 'sydney',
-    name: 'Sydney',
-    country: 'Australië',
-    region: 'Oceanië',
-    lon: 151.21,
-    lat: -33.87,
-    baseFuelPrice: 590,
-    portFee: 1950,
-    pirateRiskZone: false,
-    description: 'Zuidelijke Pacific-haven voor grondstoffen en hoogwaardige import.',
-  },
-  {
-    id: 'capetown',
-    name: 'Kaapstad',
-    country: 'Zuid-Afrika',
-    region: 'Afrika',
-    lon: 18.42,
-    lat: -33.92,
-    baseFuelPrice: 555,
-    portFee: 1500,
-    pirateRiskZone: true,
-    description: 'Cruciale tussenstop rond Kaap de Goede Hoop.',
-  },
-  {
-    id: 'newyork',
+    id: 'new_york',
     name: 'New York',
     country: 'Verenigde Staten',
     region: 'Noord-Amerika',
-    lon: -74.01,
-    lat: 40.71,
-    baseFuelPrice: 540,
-    portFee: 2300,
+    lon: -73.85,
+    lat: 40.72,
+    baseFuelPrice: 520,
+    portFee: 1250,
     pirateRiskZone: false,
-    description: 'Trans-Atlantische metropool met hoge vrachtopbrengsten.',
+    hasFuel: true,
+    description: 'Centrale Amerikaanse oostkusthaven. Goederenruil en tankstation (€0,65/L).',
   },
+  {
+    id: 'los_angeles',
+    name: 'Los Angeles',
+    country: 'Verenigde Staten',
+    region: 'Noord-Amerika',
+    lon: -118.24,
+    lat: 33.74,
+    baseFuelPrice: 520,
+    portFee: 1200,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Grootste Amerikaanse haven aan de Stille Oceaan (alleen goederenruil).',
+  },
+  {
+    id: 'houston',
+    name: 'Houston',
+    country: 'Verenigde Staten',
+    region: 'Golf van Mexico',
+    lon: -94.82,
+    lat: 29.31,
+    baseFuelPrice: 520,
+    portFee: 1120,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Belangrijk handelscentrum aan de Golf van Mexico (alleen goederenruil).',
+  },
+  {
+    id: 'vancouver',
+    name: 'Vancouver',
+    country: 'Canada',
+    region: 'Noord-Amerika',
+    lon: -123.12,
+    lat: 49.28,
+    baseFuelPrice: 520,
+    portFee: 1050,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Canadese westkusthaven voor trans-Pacifische handel (alleen goederenruil).',
+  },
+
+  // Midden- & Zuid-Amerika (3)
   {
     id: 'santos',
     name: 'Santos',
@@ -863,34 +980,186 @@ export const PORTS: PortCity[] = [
     region: 'Zuid-Amerika',
     lon: -46.33,
     lat: -23.96,
-    baseFuelPrice: 530,
-    portFee: 1650,
+    baseFuelPrice: 520,
+    portFee: 950,
     pirateRiskZone: false,
-    description: 'Grootste haven van Zuid-Amerika voor koffie, soja en industrie.',
+    hasFuel: false,
+    description: 'Grootste haven van Zuid-Amerika in Brazilië (alleen goederenruil).',
   },
   {
-    id: 'panama',
+    id: 'buenos_aires',
+    name: 'Buenos Aires',
+    country: 'Argentinië',
+    region: 'Zuid-Amerika',
+    lon: -58.38,
+    lat: -34.6,
+    baseFuelPrice: 520,
+    portFee: 920,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Argentijnse hoofdhaven aan de Río de la Plata (alleen goederenruil).',
+  },
+  {
+    id: 'panama_stad',
     name: 'Panama-Stad',
     country: 'Panama',
-    region: 'Centraal-Amerika',
-    lon: -79.52,
+    region: 'Midden-Amerika',
+    lon: -79.53,
     lat: 8.98,
-    baseFuelPrice: 495,
-    portFee: 2400,
+    baseFuelPrice: 520,
+    portFee: 1080,
     pirateRiskZone: false,
-    description: 'Verbinding tussen de Atlantische en Stille Oceaan.',
+    hasFuel: false,
+    description: 'Knooppunt bij het Panamakanaal tussen twee oceanen (alleen goederenruil).',
+  },
+
+  // Afrika (3 — Kaapstad met tankstation)
+  {
+    id: 'kaapstad',
+    name: 'Kaapstad',
+    country: 'Zuid-Afrika',
+    region: 'Zuid-Afrika',
+    lon: 18.42,
+    lat: -33.92,
+    baseFuelPrice: 520,
+    portFee: 960,
+    pirateRiskZone: false,
+    hasFuel: true,
+    description: 'Strategische kaaphaven voor wereldroutes. Goederenruil en tankstation (€0,65/L).',
   },
   {
-    id: 'losangeles',
-    name: 'Los Angeles',
-    country: 'Verenigde Staten',
-    region: 'Noord-Amerika West',
-    lon: -118.24,
-    lat: 33.74,
-    baseFuelPrice: 560,
-    portFee: 2250,
+    id: 'lagos',
+    name: 'Lagos',
+    country: 'Nigeria',
+    region: 'West-Afrika',
+    lon: 3.39,
+    lat: 6.45,
+    baseFuelPrice: 520,
+    portFee: 900,
+    pirateRiskZone: true,
+    hasFuel: false,
+    description: 'Belangrijkste handelshaven van West-Afrika (alleen goederenruil).',
+  },
+  {
+    id: 'alexandrie',
+    name: 'Alexandrië',
+    country: 'Egypte',
+    region: 'Noord-Afrika',
+    lon: 29.92,
+    lat: 31.2,
+    baseFuelPrice: 520,
+    portFee: 940,
     pirateRiskZone: false,
-    description: 'Poort aan de Amerikaanse westkust voor Aziatische containerlijnen.',
+    hasFuel: false,
+    description: 'Egyptische haven nabij de monding van het Suezkanaal (alleen goederenruil).',
+  },
+
+  // Midden-Oosten & Zuid-Azië (3)
+  {
+    id: 'dubai',
+    name: 'Dubai',
+    country: 'VAE',
+    region: 'Perzische Golf',
+    lon: 55.27,
+    lat: 25.27,
+    baseFuelPrice: 520,
+    portFee: 1180,
+    pirateRiskZone: true,
+    hasFuel: false,
+    description: 'Groot overslagcentrum in het Midden-Oosten (alleen goederenruil).',
+  },
+  {
+    id: 'mumbai',
+    name: 'Mumbai',
+    country: 'India',
+    region: 'Zuid-Azië',
+    lon: 72.83,
+    lat: 18.95,
+    baseFuelPrice: 520,
+    portFee: 930,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Drukke Indiase westkusthaven aan de Arabische Zee (alleen goederenruil).',
+  },
+  {
+    id: 'jeddah',
+    name: 'Jeddah',
+    country: 'Saoedi-Arabië',
+    region: 'Rode Zee',
+    lon: 39.17,
+    lat: 21.54,
+    baseFuelPrice: 520,
+    portFee: 990,
+    pirateRiskZone: true,
+    hasFuel: false,
+    description: 'Belangrijke handelshaven aan de Rode Zee (alleen goederenruil).',
+  },
+
+  // Oost-, Zuidoost-Azië & Oceanië (5 — Singapore met tankstation)
+  {
+    id: 'singapore',
+    name: 'Singapore',
+    country: 'Singapore',
+    region: 'Zuidoost-Azië',
+    lon: 103.82,
+    lat: 1.29,
+    baseFuelPrice: 520,
+    portFee: 1220,
+    pirateRiskZone: true,
+    hasFuel: true,
+    description: 'Belangrijkste draaischijf van Azië. Goederenruil en tankstation (€0,65/L).',
+  },
+  {
+    id: 'shanghai',
+    name: 'Shanghai',
+    country: 'China',
+    region: 'Oost-Azië',
+    lon: 121.49,
+    lat: 31.23,
+    baseFuelPrice: 520,
+    portFee: 1180,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Grootste containerhaven van China en de wereld (alleen goederenruil).',
+  },
+  {
+    id: 'hongkong',
+    name: 'Hongkong',
+    country: 'China',
+    region: 'Oost-Azië',
+    lon: 114.17,
+    lat: 22.3,
+    baseFuelPrice: 520,
+    portFee: 1150,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Internationale handelspoort aan de Zuid-Chinese Zee (alleen goederenruil).',
+  },
+  {
+    id: 'tokio',
+    name: 'Tokio',
+    country: 'Japan',
+    region: 'Oost-Azië',
+    lon: 139.77,
+    lat: 35.62,
+    baseFuelPrice: 520,
+    portFee: 1160,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Japanse hoofdhaven aan de Baai van Tokio (alleen goederenruil).',
+  },
+  {
+    id: 'sydney',
+    name: 'Sydney',
+    country: 'Australië',
+    region: 'Oceanië',
+    lon: 151.21,
+    lat: -33.86,
+    baseFuelPrice: 520,
+    portFee: 1040,
+    pirateRiskZone: false,
+    hasFuel: false,
+    description: 'Belangrijkste Australische zeehaven in Oceanië (alleen goederenruil).',
   },
 ];
 
@@ -924,146 +1193,50 @@ export const SEA_WAYPOINTS: SeaWaypoint[] = [
 ];
 
 const GRAPH_EDGES: [string, string][] = [
-  // North Europe
-  ['rotterdam', 'wp_north_sea'],
-  ['london', 'wp_north_sea'],
-  ['hamburg', 'wp_north_sea'],
-  ['rotterdam', 'london'],
-  ['rotterdam', 'hamburg'],
+  // North Europe & Atlantic
   ['wp_north_sea', 'wp_channel'],
   ['wp_channel', 'wp_biscay'],
   ['wp_biscay', 'wp_gibraltar'],
-  ['wp_gibraltar', 'algeciras'],
   // Mediterranean & Suez
-  ['algeciras', 'wp_med_central'],
-  ['wp_med_central', 'portsaid'],
-  ['portsaid', 'wp_red_sea'],
+  ['wp_gibraltar', 'wp_med_central'],
+  ['wp_med_central', 'wp_red_sea'],
   ['wp_red_sea', 'wp_aden'],
-  ['wp_aden', 'dubai'],
   ['wp_aden', 'wp_arabian_sea'],
-  ['dubai', 'wp_arabian_sea'],
-  ['wp_arabian_sea', 'mumbai'],
-  ['mumbai', 'wp_indian_ocean'],
   ['wp_arabian_sea', 'wp_indian_ocean'],
   ['wp_indian_ocean', 'wp_malacca'],
-  ['wp_malacca', 'singapore'],
   // East & Southeast Asia + Oceania
-  ['singapore', 'wp_south_china'],
-  ['singapore', 'wp_java_sea'],
-  ['wp_south_china', 'shanghai'],
+  ['wp_malacca', 'wp_south_china'],
+  ['wp_malacca', 'wp_java_sea'],
   ['wp_south_china', 'wp_east_china'],
-  ['shanghai', 'wp_east_china'],
-  ['wp_east_china', 'tokyo'],
+  ['wp_east_china', 'wp_coral_sea'],
   ['wp_java_sea', 'wp_coral_sea'],
-  ['wp_coral_sea', 'sydney'],
-  ['tokyo', 'wp_coral_sea'],
   // Atlantic & Africa
   ['wp_channel', 'wp_north_atlantic'],
   ['wp_biscay', 'wp_cape_verde'],
-  ['algeciras', 'wp_cape_verde'],
-  ['wp_north_atlantic', 'newyork'],
+  ['wp_gibraltar', 'wp_cape_verde'],
   ['wp_north_atlantic', 'wp_cape_verde'],
   ['wp_north_atlantic', 'wp_caribbean'],
-  ['newyork', 'wp_caribbean'],
-  ['wp_caribbean', 'panama'],
   ['wp_cape_verde', 'wp_caribbean'],
   ['wp_cape_verde', 'wp_guinea'],
   ['wp_cape_verde', 'wp_south_atlantic'],
   ['wp_caribbean', 'wp_south_atlantic'],
-  ['wp_south_atlantic', 'santos'],
+  ['wp_caribbean', 'wp_panama_pacific'],
   ['wp_guinea', 'wp_cape_good_hope'],
   ['wp_south_atlantic', 'wp_cape_good_hope'],
-  ['santos', 'wp_cape_good_hope'],
-  ['wp_cape_good_hope', 'capetown'],
-  ['capetown', 'wp_indian_south'],
   ['wp_cape_good_hope', 'wp_indian_south'],
   ['wp_indian_south', 'wp_indian_ocean'],
   ['wp_indian_south', 'wp_java_sea'],
   ['wp_indian_south', 'wp_aden'],
   // Pacific (with antimeridian wrapping between wp_pacific_west & wp_pacific_east)
-  ['panama', 'wp_panama_pacific'],
-  ['wp_panama_pacific', 'losangeles'],
+  ['wp_panama_pacific', 'wp_pacific_east'],
   ['wp_panama_pacific', 'wp_pacific_south'],
-  ['losangeles', 'wp_pacific_east'],
   ['wp_pacific_east', 'wp_pacific_west'],
-  ['wp_pacific_west', 'tokyo'],
   ['wp_pacific_west', 'wp_east_china'],
-  ['wp_pacific_south', 'sydney'],
+  ['wp_pacific_south', 'wp_coral_sea'],
   ['wp_pacific_south', 'wp_pacific_east'],
 ];
 
-export const INITIAL_WEATHER_CELLS: WeatherCell[] = [
-  {
-    id: 'wx_natl',
-    name: 'Noord-Atlantische Depressie',
-    type: 'storm',
-    lon: -34,
-    lat: 44,
-    radiusDeg: 14,
-    driftLonPerHour: 0.9,
-    driftLatPerHour: 0.15,
-  },
-  {
-    id: 'wx_passaat',
-    name: 'Atlantische Passaatwind',
-    type: 'tailwind',
-    lon: -42,
-    lat: 20,
-    radiusDeg: 16,
-    driftLonPerHour: -0.6,
-    driftLatPerHour: -0.1,
-  },
-  {
-    id: 'wx_northsea',
-    name: 'Noordzeemist',
-    type: 'fog',
-    lon: 2,
-    lat: 53,
-    radiusDeg: 7,
-    driftLonPerHour: 0.4,
-    driftLatPerHour: -0.05,
-  },
-  {
-    id: 'wx_monsoon',
-    name: 'Indische Moesson',
-    type: 'tailwind',
-    lon: 74,
-    lat: 8,
-    radiusDeg: 15,
-    driftLonPerHour: 0.5,
-    driftLatPerHour: 0.2,
-  },
-  {
-    id: 'wx_typhoon',
-    name: 'Zuid-Chinese Taifoen',
-    type: 'typhoon',
-    lon: 124,
-    lat: 21,
-    radiusDeg: 12,
-    driftLonPerHour: -0.4,
-    driftLatPerHour: 0.35,
-  },
-  {
-    id: 'wx_roaring',
-    name: 'Kaapstorm (Roaring Forties)',
-    type: 'storm',
-    lon: 22,
-    lat: -37,
-    radiusDeg: 13,
-    driftLonPerHour: 1.1,
-    driftLatPerHour: 0.05,
-  },
-  {
-    id: 'wx_pacific',
-    name: 'Pacifische Straalstroom',
-    type: 'tailwind',
-    lon: -155,
-    lat: 30,
-    radiusDeg: 18,
-    driftLonPerHour: 0.8,
-    driftLatPerHour: -0.1,
-  },
-];
+export const INITIAL_WEATHER_CELLS: WeatherCell[] = [];
 
 export const WEATHER_LABELS: Record<
   WeatherType,
@@ -1115,9 +1288,125 @@ export function getPortById(portId: string, customPorts?: PortCity[]): PortCity 
   return PORTS.find((p) => p.id === portId) || customPorts?.find((p) => p.id === portId);
 }
 
-function getNodeCoords(nodeId: string, customPorts?: PortCity[]): { lon: number; lat: number } {
-  const port = getPortById(nodeId, customPorts);
-  if (port) return { lon: port.lon, lat: port.lat };
+export function getAllOilRigs(customRigs?: OilRig[]): OilRig[] {
+  if (!customRigs || customRigs.length === 0) return PUBLIC_OIL_RIGS;
+  return [...PUBLIC_OIL_RIGS, ...customRigs];
+}
+
+export function getOilRigById(rigId: string, customRigs?: OilRig[]): OilRig | undefined {
+  return (
+    PUBLIC_OIL_RIGS.find((r) => r.id === rigId) ||
+    customRigs?.find((r) => r.id === rigId)
+  );
+}
+
+export function isOilRigId(id: string | null | undefined, customRigs?: OilRig[]): boolean {
+  if (!id) return false;
+  return Boolean(getOilRigById(id, customRigs));
+}
+
+export function getAllFuelStations(customFuelStations?: FuelStation[]): FuelStation[] {
+  if (!customFuelStations || customFuelStations.length === 0) return PUBLIC_FUEL_STATIONS;
+  return [...PUBLIC_FUEL_STATIONS, ...customFuelStations];
+}
+
+export function getFuelStationById(
+  stationId: string,
+  customFuelStations?: FuelStation[]
+): FuelStation | undefined {
+  return (
+    PUBLIC_FUEL_STATIONS.find((s) => s.id === stationId) ||
+    customFuelStations?.find((s) => s.id === stationId)
+  );
+}
+
+export function isFuelStationId(
+  id: string | null | undefined,
+  customFuelStations?: FuelStation[]
+): boolean {
+  if (!id) return false;
+  return Boolean(getFuelStationById(id, customFuelStations));
+}
+
+export function getLocationById(
+  id: string | null | undefined,
+  customPorts?: PortCity[],
+  customRigs?: OilRig[],
+  customFuelStations?: FuelStation[]
+): {
+  id: string;
+  name: string;
+  lon: number;
+  lat: number;
+  pirateRiskZone?: boolean;
+  kind: 'port' | 'rig' | 'fuel';
+  port?: PortCity;
+  rig?: OilRig;
+  fuelStation?: FuelStation;
+} | undefined {
+  if (!id) return undefined;
+  const port = getPortById(id, customPorts);
+  if (port) {
+    return {
+      id: port.id,
+      name: port.name,
+      lon: port.lon,
+      lat: port.lat,
+      pirateRiskZone: port.pirateRiskZone,
+      kind: 'port',
+      port,
+    };
+  }
+  const rig = getOilRigById(id, customRigs);
+  if (rig) {
+    return {
+      id: rig.id,
+      name: rig.name,
+      lon: rig.lon,
+      lat: rig.lat,
+      pirateRiskZone: rig.pirateRiskZone,
+      kind: 'rig',
+      rig,
+    };
+  }
+  const fuelStation = getFuelStationById(id, customFuelStations);
+  if (fuelStation) {
+    return {
+      id: fuelStation.id,
+      name: fuelStation.name,
+      lon: fuelStation.lon,
+      lat: fuelStation.lat,
+      pirateRiskZone: fuelStation.pirateRiskZone,
+      kind: 'fuel',
+      fuelStation,
+    };
+  }
+  return undefined;
+}
+
+export function getRemainingRigFoodQuota(
+  rigId: string,
+  rigFoodTracker?: Record<string, RigFoodTrackerEntry>
+): { delivered: number; remaining: number; max: number; resetHours: number } {
+  const entry = rigFoodTracker?.[rigId];
+  const delivered = Math.max(0, Math.min(OIL_RIG_FOOD_MAX_CONTAINERS, entry?.deliveredContainers || 0));
+  const resetHours = Math.max(0, entry?.remainingResetHours || 0);
+  return {
+    delivered,
+    remaining: Math.max(0, OIL_RIG_FOOD_MAX_CONTAINERS - delivered),
+    max: OIL_RIG_FOOD_MAX_CONTAINERS,
+    resetHours,
+  };
+}
+
+function getNodeCoords(
+  nodeId: string,
+  customPorts?: PortCity[],
+  customRigs?: OilRig[],
+  customFuelStations?: FuelStation[]
+): { lon: number; lat: number } {
+  const loc = getLocationById(nodeId, customPorts, customRigs, customFuelStations);
+  if (loc) return { lon: loc.lon, lat: loc.lat };
   const wp = SEA_WAYPOINTS.find((w) => w.id === nodeId);
   if (wp) return { lon: wp.lon, lat: wp.lat };
   return { lon: 0, lat: 0 };
@@ -1149,113 +1438,39 @@ for (const [a, b] of GRAPH_EDGES) {
 export function findSeaRoute(
   originPortId: string,
   destinationPortId: string,
-  customPorts?: PortCity[]
+  customPorts?: PortCity[],
+  customRigs?: OilRig[],
+  customFuelStations?: FuelStation[]
 ): { waypoints: [number, number][]; distanceNm: number; hasPirateRisk: boolean } {
+  const c1 = getNodeCoords(originPortId, customPorts, customRigs, customFuelStations);
   if (originPortId === destinationPortId) {
-    const c = getNodeCoords(originPortId, customPorts);
-    return { waypoints: [[c.lon, c.lat]], distanceNm: 0, hasPirateRisk: false };
+    return { waypoints: [[c1.lon, c1.lat]], distanceNm: 0, hasPirateRisk: false };
   }
 
-  // Build dynamic adjacency if custom coastal ports are present
-  const adj: Record<string, { to: string; dist: number }[]> =
-    customPorts && customPorts.length > 0
-      ? Object.fromEntries(Object.entries(ADJACENCY).map(([k, v]) => [k, [...v]]))
-      : ADJACENCY;
+  const c2 = getNodeCoords(destinationPortId, customPorts, customRigs, customFuelStations);
+  const { waypoints, distanceNm } = computeWaterRoute(c1.lon, c1.lat, c2.lon, c2.lat);
 
-  if (customPorts && customPorts.length > 0) {
-    for (const cp of customPorts) {
-      if (!adj[cp.id]) adj[cp.id] = [];
-      const nearestWaypoints = SEA_WAYPOINTS.map((wp) => ({
-        id: wp.id,
-        dist: haversineNm(cp.lon, cp.lat, wp.lon, wp.lat),
-      }))
-        .sort((a, b) => a.dist - b.dist)
-        .slice(0, 2);
+  const originLoc = getLocationById(originPortId, customPorts, customRigs, customFuelStations);
+  const destLoc = getLocationById(destinationPortId, customPorts, customRigs, customFuelStations);
 
-      for (const nw of nearestWaypoints) {
-        adj[cp.id].push({ to: nw.id, dist: nw.dist });
-        if (!adj[nw.id]) adj[nw.id] = [];
-        adj[nw.id].push({ to: cp.id, dist: nw.dist });
-      }
-      // Also allow short coastal hops to nearby ports within 450 nm
-      for (const p of PORTS) {
-        const d = haversineNm(cp.lon, cp.lat, p.lon, p.lat);
-        if (d < 450) {
-          adj[cp.id].push({ to: p.id, dist: d });
-          adj[p.id].push({ to: cp.id, dist: d });
-        }
-      }
-    }
-  }
-
-  const distMap: Record<string, number> = {};
-  const prevMap: Record<string, string | null> = {};
-  const visited = new Set<string>();
-  const queue: string[] = [];
-
-  for (const p of getAllPorts(customPorts)) {
-    distMap[p.id] = Infinity;
-    prevMap[p.id] = null;
-  }
-  for (const w of SEA_WAYPOINTS) {
-    distMap[w.id] = Infinity;
-    prevMap[w.id] = null;
-  }
-
-  distMap[originPortId] = 0;
-  queue.push(originPortId);
-
-  while (queue.length > 0) {
-    queue.sort((a, b) => (distMap[a] ?? Infinity) - (distMap[b] ?? Infinity));
-    const current = queue.shift()!;
-    if (visited.has(current)) continue;
-    visited.add(current);
-    if (current === destinationPortId) break;
-
-    for (const edge of adj[current] || []) {
-      const alt = distMap[current] + edge.dist;
-      if (alt < (distMap[edge.to] ?? Infinity)) {
-        distMap[edge.to] = alt;
-        prevMap[edge.to] = current;
-        queue.push(edge.to);
-      }
-    }
-  }
-
-  const pathIds: string[] = [];
-  let step: string | null = destinationPortId;
-  while (step) {
-    pathIds.unshift(step);
-    step = prevMap[step] ?? null;
-  }
-
-  if (pathIds.length < 2 || pathIds[0] !== originPortId) {
-    const c1 = getNodeCoords(originPortId, customPorts);
-    const c2 = getNodeCoords(destinationPortId, customPorts);
-    return {
-      waypoints: [
-        [c1.lon, c1.lat],
-        [c2.lon, c2.lat],
-      ],
-      distanceNm: Math.round(haversineNm(c1.lon, c1.lat, c2.lon, c2.lat)),
-      hasPirateRisk: false,
-    };
-  }
-
-  const waypoints: [number, number][] = pathIds.map((id) => {
-    const c = getNodeCoords(id, customPorts);
-    return [c.lon, c.lat];
+  const passesPirateCorridor = waypoints.some(([lon, lat]) => {
+    // Golf van Aden / Rode Zee
+    if (lon >= 36 && lon <= 54 && lat >= 9 && lat <= 24) return true;
+    // Golf van Guinee
+    if (lon >= -4 && lon <= 10 && lat >= -2 && lat <= 8) return true;
+    // Straat van Malakka
+    if (lon >= 98 && lon <= 105 && lat >= 0 && lat <= 6) return true;
+    return false;
   });
 
-  const hasPirateRisk = pathIds.some((id) => {
-    const wp = SEA_WAYPOINTS.find((w) => w.id === id);
-    const port = getPortById(id, customPorts);
-    return (wp && (wp.pirateRisk ?? 0) > 0.3) || Boolean(port?.pirateRiskZone);
-  });
+  const hasPirateRisk =
+    passesPirateCorridor ||
+    Boolean(originLoc?.pirateRiskZone) ||
+    Boolean(destLoc?.pirateRiskZone);
 
   return {
     waypoints,
-    distanceNm: Math.round(distMap[destinationPortId]),
+    distanceNm,
     hasPirateRisk,
   };
 }
@@ -1278,6 +1493,18 @@ export function getShipFuelPerNm(ship: PlayerShip): number {
   const spec = SHIP_CLASSES[ship.classId];
   const reduction = Math.pow(0.92, ship.upgrades.engine);
   return spec.fuelPerNm * reduction;
+}
+
+export function getShipFuelPerKm(ship: PlayerShip): number {
+  return getShipFuelPerNm(ship) / NM_TO_KM;
+}
+
+export function getShipSpeedKmh(ship: PlayerShip): number {
+  return Number((getShipSpeedKnots(ship) * NM_TO_KM).toFixed(1));
+}
+
+export function getShipFuelPerDay(ship: PlayerShip): number {
+  return Math.round(getShipFuelPerKm(ship) * getShipSpeedKmh(ship) * 24);
 }
 
 export function getShipTotalGuards(ship: PlayerShip): number {
@@ -1312,85 +1539,44 @@ export function getUpgradeCost(ship: PlayerShip, type: UpgradeType): number {
   return Math.round(baseFactor * Math.pow(1.42, lvl));
 }
 
-export const OFFSHORE_REFUEL_STATIONS: RefuelStation[] = [
-  {
-    id: 'wp_gibraltar',
-    name: 'Zee-Tankstation Gibraltar',
-    kind: 'offshore',
-    region: 'Middellandse Zee',
-    lon: -5.8,
-    lat: 35.9,
-    buyCost: 22000,
-  },
-  {
-    id: 'wp_aden',
-    name: 'Zee-Tankstation Golf van Aden',
-    kind: 'offshore',
-    region: 'Midden-Oosten',
-    lon: 48.0,
-    lat: 12.2,
-    buyCost: 28000,
-  },
-  {
-    id: 'wp_malacca',
-    name: 'Zee-Tankstation Straat van Malakka',
-    kind: 'offshore',
-    region: 'Zuidoost-Azië',
-    lon: 100.2,
-    lat: 3.2,
-    buyCost: 30000,
-  },
-  {
-    id: 'wp_cape_good_hope',
-    name: 'Zee-Tankstation Kaap de Goede Hoop',
-    kind: 'offshore',
-    region: 'Afrika',
-    lon: 18.4,
-    lat: -35.8,
-    buyCost: 28000,
-  },
-  {
-    id: 'wp_north_atlantic',
-    name: 'Zee-Tankstation Noord-Atlantisch',
-    kind: 'offshore',
-    region: 'Noord-Atlantische Oceaan',
-    lon: -40.0,
-    lat: 43.0,
-    buyCost: 32000,
-  },
-  {
-    id: 'wp_pacific_east',
-    name: 'Zee-Tankstation Stille Oceaan',
-    kind: 'offshore',
-    region: 'Stille Oceaan',
-    lon: -148.0,
-    lat: 28.0,
-    buyCost: 34000,
-  },
-];
+export const OFFSHORE_REFUEL_STATIONS: RefuelStation[] = [];
 
-export function getAllRefuelStations(): RefuelStation[] {
-  const portStations: RefuelStation[] = PORTS.map((p) => ({
+export function getAllRefuelStations(customFuelStations?: FuelStation[]): RefuelStation[] {
+  const fromStations: RefuelStation[] = getAllFuelStations(customFuelStations).map((fs) => ({
+    id: fs.id,
+    name: fs.name,
+    kind: 'port',
+    region: fs.region,
+    lon: fs.lon,
+    lat: fs.lat,
+    buyCost: FUEL_STATION_BUILD_COST,
+  }));
+  const fromPorts: RefuelStation[] = PORTS.filter((p) => p.hasFuel).map((p) => ({
     id: p.id,
-    name: `Refuel Station ${p.name}`,
+    name: p.name,
     kind: 'port',
     region: p.region,
     lon: p.lon,
     lat: p.lat,
-    buyCost: p.region === 'Noord-Europa' ? 18000 : 26000,
+    buyCost: PORT_TIER_SPECS.small.baseBuildCost,
   }));
-  return [...portStations, ...OFFSHORE_REFUEL_STATIONS];
+  return [...fromPorts, ...fromStations];
 }
 
-export function getRefuelStationById(stationId: string): RefuelStation | undefined {
-  return getAllRefuelStations().find((s) => s.id === stationId);
+export function getRefuelStationById(
+  stationId: string,
+  customFuelStations?: FuelStation[]
+): RefuelStation | undefined {
+  return getAllRefuelStations(customFuelStations).find((s) => s.id === stationId);
 }
 
 export function getRefuelPricePerLiter(
   stationId: string,
-  ownedRefuelStations?: Record<string, boolean>
+  ownedRefuelStations?: Record<string, boolean>,
+  customFuelStations?: FuelStation[]
 ): number {
-  return ownedRefuelStations && ownedRefuelStations[stationId]
+  const customFs = customFuelStations?.find((f) => f.id === stationId);
+  return customFs?.isCustom || (ownedRefuelStations && ownedRefuelStations[stationId])
     ? OWNED_REFUEL_PRICE_PER_LITER
     : MAP_REFUEL_PRICE_PER_LITER;
 }
@@ -1398,16 +1584,21 @@ export function getRefuelPricePerLiter(
 export function findNearestRefuelStation(
   lon: number,
   lat: number,
-  ownedRefuelStations?: Record<string, boolean>
-): { station: RefuelStation; distanceNm: number } {
-  const all = getAllRefuelStations();
+  ownedRefuelStations?: Record<string, boolean>,
+  customFuelStations?: FuelStation[]
+): { station: RefuelStation; distanceNm: number } | null {
+  const all = getAllRefuelStations(customFuelStations);
+  if (all.length === 0) return null;
   let bestStation = all[0];
   let bestScore = Infinity;
   let bestDist = Infinity;
 
   for (const st of all) {
     const dist = haversineNm(lon, lat, st.lon, st.lat);
-    const ownedBonus = ownedRefuelStations?.[st.id] ? 0.85 : 1.0;
+    const isOwned =
+      Boolean(ownedRefuelStations?.[st.id]) ||
+      Boolean(customFuelStations?.some((f) => f.id === st.id && f.isCustom));
+    const ownedBonus = isOwned ? 0.85 : 1.0;
     const score = dist * ownedBonus;
     if (score < bestScore) {
       bestScore = score;
@@ -1483,12 +1674,16 @@ export function computeVoyagePlan(
   destinationPortId: string,
   ship: PlayerShip,
   weatherCells: WeatherCell[],
-  customPorts?: PortCity[]
+  customPorts?: PortCity[],
+  customRigs?: OilRig[],
+  customFuelStations?: FuelStation[]
 ) {
   const { waypoints, distanceNm, hasPirateRisk } = findSeaRoute(
     originPortId,
     destinationPortId,
-    customPorts
+    customPorts,
+    customRigs,
+    customFuelStations
   );
   const weather = evaluateRouteWeather(waypoints, weatherCells);
   const effectiveSpeed = getShipSpeedKnots(ship) * weather.speedMultiplier;
@@ -1523,50 +1718,126 @@ export interface CargoOffer {
   containers: number;
   payoutPerContainer: number;
   totalPayout: number;
+  buyPricePerContainer?: number;
+  goodId?: string;
+  supplyLevel?: number;
+  demandLevel?: number;
+  originStatus?: MarketStatus;
+  destStatus?: MarketStatus;
+  trend?: MarketTrend;
+  deltaPct?: number;
+  marginPerContainer?: number;
+  marketDayKey?: string;
 }
-
-const CARGO_CATALOG: { name: string; category: string; baseRate: number }[] = [
-  { name: 'Consumentenelektronica', category: 'Technologie', baseRate: 780 },
-  { name: 'Auto-onderdelen', category: 'Industrie', baseRate: 640 },
-  { name: 'Koffie & Cacao', category: 'Voeding', baseRate: 520 },
-  { name: 'Medische Apparatuur', category: 'Gezondheidszorg', baseRate: 920 },
-  { name: 'Landbouwmachines', category: 'Zwaar Materieel', baseRate: 710 },
-  { name: 'Zonnepanelen & Accu’s', category: 'Energie', baseRate: 840 },
-  { name: 'Textiel & Kleding', category: 'Retail', baseRate: 490 },
-  { name: 'Chemische Grondstoffen', category: 'Chemie', baseRate: 690 },
-];
 
 export function generateCargoOffers(
   originPortId: string,
   destinationPortId: string,
-  distanceNm: number
+  distanceNm: number,
+  customDayKey?: string
 ): CargoOffer[] {
   if (originPortId === destinationPortId || distanceNm <= 0) return [];
-  const seedStr = `${originPortId}->${destinationPortId}`;
-  let seed = 0;
-  for (let i = 0; i < seedStr.length; i++) {
-    seed = (seed * 31 + seedStr.charCodeAt(i)) % 100000;
-  }
+  const dayKey = customDayKey || getMarketDayKey();
+  const originRef = { id: originPortId, name: originPortId, lon: 0, lat: 0 };
+  const destRef = { id: destinationPortId, name: destinationPortId, lon: 0, lat: 0 };
+  const distKm = distanceNm * NM_TO_KM;
 
-  const distMultiplier = 0.72 + Math.min(2.6, distanceNm / 3000);
+  const offers: CargoOffer[] = TRADE_GOODS.map((good) => {
+    const originQ = getPortGoodQuote(originRef, good.id, dayKey);
+    const destQ = getPortGoodQuote(destRef, good.id, dayKey);
+    const distBonus = Math.round(
+      good.basePrice * (0.52 + Math.min(3.9, distKm / 2600))
+    );
+    const buyPricePerContainer = originQ.buyPrice;
+    const payoutPerContainer = destQ.sellPrice + distBonus;
+    const marginPerContainer = payoutPerContainer - buyPricePerContainer;
+    const containers = originQ.availableContainers;
+
+    return {
+      id: `${dayKey}-${originPortId}-${destinationPortId}-${good.id}`,
+      cargoName: good.name,
+      category: good.category,
+      containers,
+      buyPricePerContainer,
+      payoutPerContainer,
+      totalPayout: containers * payoutPerContainer,
+      goodId: good.id,
+      supplyLevel: originQ.supply,
+      demandLevel: destQ.demand,
+      originStatus: originQ.status,
+      destStatus: destQ.status,
+      trend: destQ.trend,
+      deltaPct: destQ.deltaPct,
+      marginPerContainer,
+      marketDayKey: dayKey,
+    };
+  });
+
+  // Beste vraag & aanbod kansen bovenaan
+  return offers
+    .sort((a, b) => (b.marginPerContainer ?? 0) - (a.marginPerContainer ?? 0))
+    .slice(0, 6);
+}
+
+const FOOD_CATALOG: { name: string; baseRate: number; containers: number }[] = [
+  { name: 'Verse Voedselpakketten', baseRate: 620, containers: 15 },
+  { name: 'Drinkwater & Rantsoenen', baseRate: 560, containers: 25 },
+  { name: 'Diepvriesvlees & Zuivel', baseRate: 690, containers: 40 },
+  { name: 'Houdbare Proviand Bulk', baseRate: 590, containers: 60 },
+];
+
+export function getFoodSupplyOffers(
+  originPortId: string,
+  destRig: OilRig,
+  distanceNm: number,
+  remainingFood: number
+): CargoOffer[] {
+  if (destRig.isCustom || remainingFood <= 0 || distanceNm <= 0) return [];
+  const distMultiplier = 0.85 + Math.min(1.6, distanceNm / 3200);
   const offers: CargoOffer[] = [];
-  const count = 4;
-
-  for (let i = 0; i < count; i++) {
-    const item = CARGO_CATALOG[(seed + i * 3) % CARGO_CATALOG.length];
-    const containers = [5, 12, 24, 55, 100][((seed + i) % 5)];
-    const payoutPerContainer = Math.round(item.baseRate * distMultiplier * (0.9 + ((seed + i * 7) % 3) * 0.1));
+  for (let i = 0; i < FOOD_CATALOG.length; i++) {
+    const item = FOOD_CATALOG[i];
+    const containers = Math.min(remainingFood, item.containers);
+    if (containers <= 0) continue;
+    const payoutPerContainer = Math.round(item.baseRate * distMultiplier);
     offers.push({
-      id: `${originPortId}-${destinationPortId}-${i}`,
+      id: `food-${originPortId}-${destRig.id}-${i}`,
       cargoName: item.name,
-      category: item.category,
+      category: 'Voedselmiddelen',
       containers,
       payoutPerContainer,
       totalPayout: containers * payoutPerContainer,
     });
   }
-
   return offers;
+}
+
+const OIL_CATALOG: { name: string; baseResaleRate: number; containers: number }[] = [
+  { name: 'Ruwe Brent Olie (Vat)', baseResaleRate: 580, containers: 15 },
+  { name: 'Ruwe Zee-Olie Bulk', baseResaleRate: 620, containers: 35 },
+  { name: 'Raffinage-ready Ruwe Olie', baseResaleRate: 670, containers: 65 },
+  { name: 'Supertanker Ruwe Olie Partij', baseResaleRate: 710, containers: 120 },
+];
+
+export function getOilTradeOffers(
+  originRig: OilRig,
+  destPortId: string,
+  distanceNm: number
+): CargoOffer[] {
+  if (!originRig.isCustom || distanceNm <= 0) return [];
+  const distMultiplier = 0.92 + Math.min(1.4, distanceNm / 3500);
+  return OIL_CATALOG.map((item, i) => {
+    const payoutPerContainer = Math.round(item.baseResaleRate * distMultiplier);
+    return {
+      id: `oil-${originRig.id}-${destPortId}-${i}`,
+      cargoName: item.name,
+      category: 'Ruwe Olie',
+      containers: item.containers,
+      payoutPerContainer,
+      buyPricePerContainer: OIL_RIG_OIL_BUY_PRICE_PER_CONTAINER,
+      totalPayout: item.containers * payoutPerContainer,
+    };
+  });
 }
 
 export function interpolateShipPosition(
@@ -1617,12 +1888,16 @@ export function interpolateShipPosition(
   return { lon: last[0], lat: last[1], headingDeg: 0 };
 }
 
-export function createStarterShip(id: string, name = 'MS Noordzee'): PlayerShip {
+export function createStarterShip(
+  id: string,
+  name = 'MS Noordzee',
+  portId: string | null = null
+): PlayerShip {
   return {
     id,
     name,
     classId: 'coaster',
-    currentPortId: 'rotterdam',
+    currentPortId: portId,
     fuelLiters: 60,
     hullIntegrity: 100,
     upgrades: {
@@ -1653,27 +1928,28 @@ export function createStarterShip(id: string, name = 'MS Noordzee'): PlayerShip 
 export function createInitialCompanyState(companyName: string): CompanyState {
   return {
     companyName,
-    balance: 225000,
+    balance: 260000,
     reputation: 10,
     timeScale: 60, // Playable accelerated default (1 min = 1 hr), adjustable down to 1x Real-Time!
-    ports: {
-      rotterdam: createBuiltPort('rotterdam', 'small'),
-    },
+    ports: {},
     customPorts: [],
+    customRigs: [],
+    customFuelStations: [],
+    rigFoodTracker: {},
     ownedRefuelStations: {},
     standplaatsen: {
       small: 1,
       medium: 0,
       large: 0,
     },
-    ships: [createStarterShip('ship-starter-1', 'MS Zuiderzee')],
+    ships: [createStarterShip('ship-starter-1', 'MS Zuiderzee', PORTS[0]?.id ?? null)],
     activeEvents: [],
     logs: [
       {
         id: 'log-init',
         timestampMs: Date.now(),
         type: 'voyage',
-        message: `${companyName} opgericht met 1 Kleine Standplaats, Kleine Haven Rotterdam en 1 Kustvaarder (5/20 containers · 60 L).`,
+        message: `${companyName} opgericht met 1 Kleine Standplaats en 1 Kustvaarder (5/20 containers · 60 L) in Rotterdam.`,
       },
     ],
     totalEarnings: 0,

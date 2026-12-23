@@ -12,16 +12,26 @@ import {
   createStarterShip,
   DEPTH_SPECS,
   findNearestRefuelStation,
+  FUEL_STATION_BUILD_COST,
+  FuelStation,
   generateCargoOffers,
+  getAllFuelStations,
+  getAllOilRigs,
   getAllPorts,
   getContainerSlotsBatchCost,
   getCraneBuyCost,
   getFleetSizeCounts,
+  getFoodSupplyOffers,
+  getFuelStationById,
+  getLocationById,
+  getOilRigById,
+  getOilTradeOffers,
   getPortBuildCost,
   getPortById,
   getPortUpgradeCost,
   getRefuelPricePerLiter,
   getRefuelStationById,
+  getRemainingRigFoodQuota,
   getRequiredDepthForSize,
   getRequiredPortStaff,
   getShipMaxContainers,
@@ -36,6 +46,13 @@ import {
   haversineNm,
   INITIAL_WEATHER_CELLS,
   interpolateShipPosition,
+  isFuelStationId,
+  MAP_REFUEL_PRICE_PER_LITER,
+  OIL_RIG_BUILD_COST,
+  OIL_RIG_FOOD_MAX_CONTAINERS,
+  OIL_RIG_FOOD_RESET_HOURS,
+  OIL_RIG_OIL_BUY_PRICE_PER_CONTAINER,
+  OilRig,
   OWNED_REFUEL_PRICE_PER_LITER,
   PartyFullState,
   PartyMode,
@@ -62,8 +79,14 @@ import {
   STANDPLAATS_SPECS,
   STATION_MAX_CRANES,
   UpgradeType,
+  VoyageCargoMode,
   WeatherCell,
 } from '../shared/maritime';
+import {
+  isPointCoastalLand,
+  isPointOnOceanCoastline,
+  isPointOnWater,
+} from '../data/worldWaterCheck';
 
 const STORAGE_KEY = 'vrachtline_static_store_v1';
 
@@ -96,6 +119,7 @@ interface LocalStore {
   parties: Record<string, LocalParty>;
   userPartyMap: Record<string, string>;
   weatherCells: WeatherCell[];
+  activeUserId?: string | null;
 }
 
 const LEVEL_ORDER: Record<PortTier, number> = {
@@ -104,19 +128,212 @@ const LEVEL_ORDER: Record<PortTier, number> = {
   large: 3,
 };
 
+function normalizeLocalCompany(company: CompanyState): CompanyState {
+  if (!Array.isArray(company.customPorts)) company.customPorts = [];
+  if (!Array.isArray(company.customRigs)) company.customRigs = [];
+  if (!Array.isArray(company.customFuelStations)) company.customFuelStations = [];
+  if (!company.rigFoodTracker || typeof company.rigFoodTracker !== 'object') {
+    company.rigFoodTracker = {};
+  }
+  if (!company.ports || typeof company.ports !== 'object') company.ports = {};
+  company.ownedRefuelStations = {};
+  for (const pid of Object.keys(company.ports)) {
+    if (!getPortById(pid, company.customPorts)) {
+      delete company.ports[pid];
+    }
+  }
+  for (const [pid, bp] of Object.entries(company.ports)) {
+    const legacyPort = bp as unknown as {
+      mediumStations?: number;
+      largeStations?: number;
+      depthLevel?: number;
+      staffCount?: number;
+      stations?: PortStation[];
+    };
+    const tier: PortTier = bp.tier === 'medium' || bp.tier === 'large' ? bp.tier : 'small';
+    bp.tier = tier;
+    bp.portId = bp.portId || pid;
+
+    if (!Array.isArray(legacyPort.stations) || legacyPort.stations.length === 0) {
+      const stations: PortStation[] = [];
+      if (tier === 'small') {
+        stations.push(
+          { id: `${pid}-st-1`, level: 'small', cranes: 1 },
+          { id: `${pid}-st-2`, level: 'small', cranes: 1 }
+        );
+      } else if (tier === 'medium') {
+        const count = Math.max(2, Math.min(4, Math.floor(legacyPort.mediumStations || 2)));
+        for (let i = 1; i <= count; i++) {
+          stations.push({ id: `${pid}-st-${i}`, level: 'medium', cranes: 2 });
+        }
+      } else {
+        const lgCount = Math.max(1, Math.min(2, Math.floor(legacyPort.largeStations || 1)));
+        const mdCount = Math.max(1, Math.min(6, Math.floor(legacyPort.mediumStations || 3)));
+        let idx = 1;
+        for (let i = 0; i < lgCount; i++) {
+          stations.push({ id: `${pid}-st-${idx++}`, level: 'large', cranes: 4 });
+        }
+        for (let i = 0; i < mdCount && stations.length < 8; i++) {
+          stations.push({ id: `${pid}-st-${idx++}`, level: 'medium', cranes: 2 });
+        }
+      }
+      bp.stations = stations;
+    } else {
+      bp.stations = legacyPort.stations.map((st, idx) => {
+        const lvl: PortTier = st.level === 'medium' || st.level === 'large' ? st.level : 'small';
+        const maxC = STATION_MAX_CRANES[lvl];
+        return {
+          id: st.id || `${pid}-st-${idx + 1}`,
+          level: lvl,
+          cranes: Math.max(1, Math.min(maxC, Math.floor(st.cranes || 1))),
+        };
+      });
+    }
+
+    if (legacyPort.depthLevel === 1 || legacyPort.depthLevel === 2 || legacyPort.depthLevel === 3) {
+      bp.depthLevel = legacyPort.depthLevel;
+    } else {
+      bp.depthLevel = tier === 'large' ? 3 : tier === 'medium' ? 2 : 1;
+    }
+
+    const minStaff = getRequiredPortStaff(bp);
+    bp.staffCount =
+      typeof legacyPort.staffCount === 'number' && Number.isFinite(legacyPort.staffCount)
+        ? Math.max(0, Math.floor(legacyPort.staffCount))
+        : minStaff + 4;
+
+    delete legacyPort.mediumStations;
+    delete legacyPort.largeStations;
+  }
+
+  const fleetCounts = getFleetSizeCounts(company.ships || []);
+  company.standplaatsen = {
+    small: Math.max(1, fleetCounts.small, Math.floor(company.standplaatsen?.small || 0)),
+    medium: Math.max(fleetCounts.medium, Math.floor(company.standplaatsen?.medium || 0)),
+    large: Math.max(fleetCounts.large, Math.floor(company.standplaatsen?.large || 0)),
+  };
+
+  for (const s of company.ships || []) {
+    const spec = SHIP_CLASSES[s.classId] || SHIP_CLASSES.coaster;
+    const legacy = s as unknown as { fuelTons?: number; assignedBerthType?: string };
+    if (typeof s.fuelLiters !== 'number' || !Number.isFinite(s.fuelLiters)) {
+      s.fuelLiters =
+        typeof legacy.fuelTons === 'number' && Number.isFinite(legacy.fuelTons)
+          ? Math.min(spec.fuelCapacityLiters, legacy.fuelTons)
+          : spec.fuelCapacityLiters;
+    } else if (spec.fuelCapacityLiters >= 50000 && s.fuelLiters > 0 && s.fuelLiters <= 1000) {
+      const legacyCap =
+        s.classId === 'coaster' ? 60 : s.classId === 'handimax' ? 230 : 1000;
+      s.fuelLiters = Math.min(1, s.fuelLiters / legacyCap) * spec.fuelCapacityLiters;
+    }
+    s.fuelLiters = Math.max(0, Math.min(spec.fuelCapacityLiters, Number(s.fuelLiters.toFixed(1))));
+    delete legacy.fuelTons;
+    delete legacy.assignedBerthType;
+
+    const maxExtraSlots = Math.max(0, spec.maxContainers - spec.baseContainers);
+    s.upgrades = {
+      containers: Math.max(0, Math.min(maxExtraSlots, Math.floor(s.upgrades?.containers || 0))),
+      engine: Math.max(0, Math.min(spec.maxUpgradeLevel, Math.floor(s.upgrades?.engine || 0))),
+      speed: Math.max(0, Math.min(spec.maxUpgradeLevel, Math.floor(s.upgrades?.speed || 0))),
+      security: Math.max(0, Math.min(spec.maxUpgradeLevel, Math.floor(s.upgrades?.security || 0))),
+    };
+
+    if (s.voyage) {
+      const lv = s.voyage as unknown as { fuelConsumedTons?: number; estimatedFuelTons?: number };
+      if (typeof s.voyage.fuelConsumedLiters !== 'number') {
+        s.voyage.fuelConsumedLiters = lv.fuelConsumedTons ?? 0;
+      }
+      if (typeof s.voyage.estimatedFuelLiters !== 'number') {
+        s.voyage.estimatedFuelLiters = lv.estimatedFuelTons ?? 20;
+      }
+      delete lv.fuelConsumedTons;
+      delete lv.estimatedFuelTons;
+    }
+
+    s.refuelDivert = null;
+    if (!s.activity) s.activity = 'idle';
+    if (typeof s.activityProgress !== 'number' || !Number.isFinite(s.activityProgress)) {
+      s.activityProgress = 0;
+    }
+    if (typeof s.activityDurationHours !== 'number' || s.activityDurationHours <= 0) {
+      s.activityDurationHours = 1 / 60;
+    }
+    if (s.assignedStationId === undefined) s.assignedStationId = null;
+    if ((s.activity === 'loading' || s.activity === 'unloading') && !s.assignedStationId) {
+      s.activity = s.activity === 'loading' ? 'queued_load' : 'queued_unload';
+    }
+    if (s.pendingVoyage === undefined) s.pendingVoyage = null;
+    if (
+      !s.voyage &&
+      !s.refuelDivert &&
+      (!s.currentPortId ||
+        !getLocationById(
+          s.currentPortId,
+          company.customPorts,
+          company.customRigs,
+          company.customFuelStations
+        ))
+    ) {
+      s.currentPortId = company.customPorts[0]?.id ?? PORTS[0]?.id ?? null;
+    }
+    if (
+      s.voyage &&
+      (!getLocationById(
+        s.voyage.originPortId,
+        company.customPorts,
+        company.customRigs,
+        company.customFuelStations
+      ) ||
+        !getLocationById(
+          s.voyage.destinationPortId,
+          company.customPorts,
+          company.customRigs,
+          company.customFuelStations
+        ))
+    ) {
+      s.voyage = null;
+      s.refuelDivert = null;
+      s.currentPortId = company.customPorts[0]?.id ?? null;
+    }
+    if (
+      s.pendingVoyage &&
+      (!getLocationById(
+        s.pendingVoyage.originPortId,
+        company.customPorts,
+        company.customRigs,
+        company.customFuelStations
+      ) ||
+        !getLocationById(
+          s.pendingVoyage.destinationPortId,
+          company.customPorts,
+          company.customRigs,
+          company.customFuelStations
+        ))
+    ) {
+      s.pendingVoyage = null;
+      s.activity = 'idle';
+      s.activityProgress = 0;
+      s.assignedStationId = null;
+    }
+  }
+  return company;
+}
+
 function loadStore(): LocalStore {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as LocalStore;
+      const users = parsed.users || {};
+      for (const u of Object.values(users)) {
+        if (u?.company) normalizeLocalCompany(u.company);
+      }
       return {
-        users: parsed.users || {},
+        users,
         parties: parsed.parties || {},
         userPartyMap: parsed.userPartyMap || {},
-        weatherCells:
-          Array.isArray(parsed.weatherCells) && parsed.weatherCells.length > 0
-            ? parsed.weatherCells
-            : structuredClone(INITIAL_WEATHER_CELLS),
+        weatherCells: [],
+        activeUserId: typeof parsed.activeUserId === 'string' ? parsed.activeUserId : null,
       };
     }
   } catch {
@@ -126,7 +343,8 @@ function loadStore(): LocalStore {
     users: {},
     parties: {},
     userPartyMap: {},
-    weatherCells: structuredClone(INITIAL_WEATHER_CELLS),
+    weatherCells: [],
+    activeUserId: null,
   };
 }
 
@@ -171,6 +389,40 @@ function appendLog(
 
 function tryAllocateBerthForShip(company: CompanyState, ship: PlayerShip): boolean {
   if (!ship.currentPortId) return false;
+  if (ship.pendingVoyage && ship.pendingVoyage.totalContainers === 0) {
+    if (ship.activity === 'queued_load') {
+      ship.voyage = { ...ship.pendingVoyage, startedAtMs: Date.now() };
+      ship.pendingVoyage = null;
+      ship.currentPortId = null;
+    } else {
+      ship.pendingVoyage = null;
+    }
+    ship.activity = 'idle';
+    ship.activityProgress = 0;
+    ship.activityDurationHours = 0;
+    ship.assignedStationId = null;
+    return true;
+  }
+
+  const rigHere = getOilRigById(ship.currentPortId, company.customRigs);
+  if (rigHere) {
+    const containers = ship.pendingVoyage?.totalContainers || 1;
+    ship.assignedStationId = '__rig__';
+    ship.activity = ship.activity === 'queued_load' ? 'loading' : 'unloading';
+    ship.activityProgress = 0;
+    ship.activityDurationHours = computeStationWorkHours(containers, 6);
+    return true;
+  }
+
+  if (isFuelStationId(ship.currentPortId, company.customFuelStations)) {
+    ship.pendingVoyage = null;
+    ship.activity = 'idle';
+    ship.activityProgress = 0;
+    ship.activityDurationHours = 0;
+    ship.assignedStationId = null;
+    return true;
+  }
+
   const builtPort = company.ports[ship.currentPortId];
   if (!builtPort) {
     const city = getPortById(ship.currentPortId, company.customPorts);
@@ -208,8 +460,18 @@ function tryAllocateBerthForShip(company: CompanyState, ship: PlayerShip): boole
 
 function triggerLongVoyageEvent(company: CompanyState, ship: PlayerShip) {
   if (!ship.voyage) return;
-  const origin = getPortById(ship.voyage.originPortId, company.customPorts);
-  const dest = getPortById(ship.voyage.destinationPortId, company.customPorts);
+  const origin = getLocationById(
+    ship.voyage.originPortId,
+    company.customPorts,
+    company.customRigs,
+    company.customFuelStations
+  );
+  const dest = getLocationById(
+    ship.voyage.destinationPortId,
+    company.customPorts,
+    company.customRigs,
+    company.customFuelStations
+  );
   const isRiskRoute =
     origin?.pirateRiskZone || dest?.pirateRiskZone || ship.voyage.distanceNm > 4000;
   const pirateChance = isRiskRoute ? 0.52 : 0.3;
@@ -362,6 +624,7 @@ function triggerLongVoyageEvent(company: CompanyState, ship: PlayerShip) {
 }
 
 function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?: number): boolean {
+  normalizeLocalCompany(company);
   const dtSeconds = Math.max(0, Math.min(3600 * 12, (nowMs - (company.lastTickMs || nowMs)) / 1000));
   company.lastTickMs = nowMs;
   if (dtSeconds <= 0) return false;
@@ -369,6 +632,26 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
   const scale = overrideTimeScale ?? company.timeScale;
   const elapsedSimHours = (dtSeconds * scale) / 3600;
   let changed = false;
+
+  for (const [rigId, tracker] of Object.entries(company.rigFoodTracker)) {
+    if (tracker.remainingResetHours > 0) {
+      tracker.remainingResetHours = Math.max(
+        0,
+        Number((tracker.remainingResetHours - elapsedSimHours).toFixed(4))
+      );
+      if (tracker.remainingResetHours <= 0) {
+        tracker.deliveredContainers = 0;
+        tracker.remainingResetHours = 0;
+        const rigName = getOilRigById(rigId, company.customRigs)?.name || 'boorplatform';
+        appendLog(
+          company,
+          'voyage',
+          `Voedselvoorraad-limiet gereset bij ${rigName}: u kunt weer voedselmiddelen leveren (max ${OIL_RIG_FOOD_MAX_CONTAINERS} TEU).`
+        );
+      }
+      changed = true;
+    }
+  }
 
   for (const ship of company.ships) {
     if (ship.activity === 'queued_unload' || ship.activity === 'queued_load') {
@@ -385,9 +668,20 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
       if (ship.activityProgress >= 1) {
         if (ship.activity === 'loading' && ship.pendingVoyage) {
           const v = ship.pendingVoyage;
-          const originName = getPortById(v.originPortId, company.customPorts)?.name || 'Haven';
+          const originName =
+            getLocationById(
+              v.originPortId,
+              company.customPorts,
+              company.customRigs,
+              company.customFuelStations
+            )?.name || 'Haven';
           const destName =
-            getPortById(v.destinationPortId, company.customPorts)?.name || 'Bestemming';
+            getLocationById(
+              v.destinationPortId,
+              company.customPorts,
+              company.customRigs,
+              company.customFuelStations
+            )?.name || 'Bestemming';
           ship.voyage = { ...v, startedAtMs: nowMs };
           ship.pendingVoyage = null;
           ship.currentPortId = null;
@@ -403,26 +697,51 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
         } else if (ship.activity === 'unloading') {
           const pv = ship.pendingVoyage;
           const destId = ship.currentPortId || '';
+          const destRig = getOilRigById(destId, company.customRigs);
           const destPort = getPortById(destId, company.customPorts);
-          const isOwnDest = Boolean(company.ports[destId]);
           const containers = pv?.totalContainers ?? 0;
-          const fees = computePortCargoFees(destId, containers, isOwnDest, company.customPorts);
-          const netRevenue = pv ? Math.max(0, pv.expectedPayout - fees.unloadingFee) : 0;
 
           if (pv) {
-            company.balance += netRevenue;
-            company.totalEarnings += netRevenue;
-            company.totalContainersDelivered += containers;
-            company.reputation += Math.max(2, Math.round(pv.durationHours * 1.2));
-            ship.totalVoyages += 1;
-            ship.totalProfit += netRevenue;
-            appendLog(
-              company,
-              'voyage',
-              `${ship.name} ontladen in ${destPort?.name || 'haven'} (${
-                isOwnDest ? 'eigen haven' : 'stadshaven'
-              } · €${fees.unloadingFee.toLocaleString('nl-NL')} ontlaadkosten -> +€${netRevenue.toLocaleString('nl-NL')} netto, ${containers} containers).`
-            );
+            if (destRig) {
+              const netRevenue = pv.expectedPayout;
+              company.balance += netRevenue;
+              company.totalEarnings += netRevenue;
+              company.totalContainersDelivered += containers;
+              company.reputation += Math.max(2, Math.round(pv.durationHours * 1.2));
+              ship.totalVoyages += 1;
+              ship.totalProfit += netRevenue;
+              if (containers > 0) {
+                appendLog(
+                  company,
+                  'voyage',
+                  `${ship.name} heeft ${containers} TEU voedselmiddelen afgeleverd op boorplatform ${destRig.name} (+€${netRevenue.toLocaleString('nl-NL')}).`
+                );
+              }
+            } else {
+              const isOwnDest = Boolean(company.ports[destId]);
+              const fees = computePortCargoFees(
+                destId,
+                containers,
+                isOwnDest,
+                company.customPorts
+              );
+              const netRevenue = Math.max(0, pv.expectedPayout - fees.unloadingFee);
+              company.balance += netRevenue;
+              company.totalEarnings += netRevenue;
+              company.totalContainersDelivered += containers;
+              company.reputation += Math.max(2, Math.round(pv.durationHours * 1.2));
+              ship.totalVoyages += 1;
+              ship.totalProfit += netRevenue;
+              const cargoKindLabel =
+                pv.cargoMode === 'oil_trade' ? 'Ruwe Olie verkocht' : 'ontladen';
+              appendLog(
+                company,
+                'voyage',
+                `${ship.name} ${cargoKindLabel} in ${destPort?.name || 'haven'} (${
+                  isOwnDest ? 'eigen haven' : 'stadshaven'
+                } · €${fees.unloadingFee.toLocaleString('nl-NL')} ontlaadkosten -> +€${netRevenue.toLocaleString('nl-NL')} netto, ${containers} containers).`
+              );
+            }
           }
 
           ship.pendingVoyage = null;
@@ -451,8 +770,14 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
         const stationId = ship.refuelDivert.stationId;
         const stationName = ship.refuelDivert.stationName;
         const maxTank = getShipTankCapacity(ship);
-        const pricePerLiter = getRefuelPricePerLiter(stationId, company.ownedRefuelStations);
-        const isOwned = Boolean(company.ownedRefuelStations[stationId]);
+        const pricePerLiter = getRefuelPricePerLiter(
+          stationId,
+          company.ownedRefuelStations,
+          company.customFuelStations
+        );
+        const isOwned =
+          Boolean(company.ownedRefuelStations[stationId]) ||
+          Boolean(getFuelStationById(stationId, company.customFuelStations)?.isCustom);
         const neededLiters = Math.max(0, maxTank - ship.fuelLiters);
         const fullCost = neededLiters * pricePerLiter;
 
@@ -501,25 +826,45 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
 
     if (ship.fuelLiters <= 0 && ship.voyage.progress < 0.99 && !hasPirateAlert) {
       const pos = interpolateShipPosition(ship.voyage.waypoints, ship.voyage.progress);
-      const nearest = findNearestRefuelStation(pos.lon, pos.lat, company.ownedRefuelStations);
-      const divertHours = Number(Math.max(0.18, Math.min(2.2, nearest.distanceNm / 240)).toFixed(2));
-      ship.refuelDivert = {
-        stationId: nearest.station.id,
-        stationName: nearest.station.name,
-        fromLon: pos.lon,
-        fromLat: pos.lat,
-        toLon: nearest.station.lon,
-        toLat: nearest.station.lat,
-        progress: 0,
-        durationHours: divertHours,
-      };
-      appendLog(
-        company,
-        'event',
-        `BRANDSTOF OP: ${ship.name} wijkt uit naar ${nearest.station.name} om nieuwe brandstof te halen.`
+      const nearest = findNearestRefuelStation(
+        pos.lon,
+        pos.lat,
+        company.ownedRefuelStations,
+        company.customFuelStations
       );
-      changed = true;
-      continue;
+      if (nearest) {
+        const divertHours = Number(Math.max(0.18, Math.min(2.2, nearest.distanceNm / 240)).toFixed(2));
+        ship.refuelDivert = {
+          stationId: nearest.station.id,
+          stationName: nearest.station.name,
+          fromLon: pos.lon,
+          fromLat: pos.lat,
+          toLon: nearest.station.lon,
+          toLat: nearest.station.lat,
+          progress: 0,
+          durationHours: divertHours,
+        };
+        appendLog(
+          company,
+          'event',
+          `BRANDSTOF OP: ${ship.name} wijkt uit naar ${nearest.station.name} om nieuwe brandstof te halen.`
+        );
+        changed = true;
+        continue;
+      } else {
+        const maxTank = getShipTankCapacity(ship);
+        const emergencyLiters = Math.min(maxTank, Math.max(15, Math.round(maxTank * 0.4)));
+        const cost = Number((emergencyLiters * 3.0).toFixed(2));
+        const paid = Math.min(company.balance, cost);
+        company.balance = Math.max(0, Number((company.balance - paid).toFixed(2)));
+        ship.fuelLiters = emergencyLiters;
+        appendLog(
+          company,
+          'event',
+          `NOODBUNKER OP ZEE: ${ship.name} heeft ${emergencyLiters} L bijgetankt (€${paid.toFixed(2)}).`
+        );
+        changed = true;
+      }
     }
 
     if (
@@ -582,16 +927,21 @@ function serializeLocalParty(store: LocalStore, party: LocalParty): PartyFullSta
               progress: s.voyage.progress,
             };
           }
-          const p =
-            getPortById(s.currentPortId || 'rotterdam', u.company.customPorts) ||
-            getPortById('rotterdam')!;
+          const p = s.currentPortId
+            ? getLocationById(
+                s.currentPortId,
+                u.company.customPorts,
+                u.company.customRigs,
+                u.company.customFuelStations
+              )
+            : undefined;
           return {
             id: s.id,
             name: s.name,
             classId: s.classId,
             currentPortId: s.currentPortId,
-            lon: p.lon,
-            lat: p.lat,
+            lon: p ? p.lon : 0,
+            lat: p ? p.lat : 20,
             headingDeg: 0,
             inVoyage: false,
             destinationPortId: null,
@@ -650,6 +1000,7 @@ export function localAuthRequest(
       password: payload.password,
       company,
     };
+    store.activeUserId = userId;
     saveStore(store);
 
     return {
@@ -675,6 +1026,7 @@ export function localAuthRequest(
   const partyCode = store.userPartyMap[user.id];
   const party = partyCode ? store.parties[partyCode] : undefined;
   advanceCompany(user.company, Date.now(), party?.timeScale);
+  store.activeUserId = user.id;
   saveStore(store);
 
   return {
@@ -690,6 +1042,34 @@ export function localAuthRequest(
       isLocalMode: true,
     },
   };
+}
+
+export function getLocalActiveSession() {
+  const store = loadStore();
+  if (!store.activeUserId) return null;
+  const user = store.users[store.activeUserId];
+  if (!user) return null;
+
+  const partyCode = store.userPartyMap[user.id];
+  const party = partyCode ? store.parties[partyCode] : undefined;
+  advanceCompany(user.company, Date.now(), party?.timeScale);
+  saveStore(store);
+
+  return {
+    token: `local-token-${user.id}`,
+    user: { id: user.id, username: user.username },
+    company: user.company,
+    party: party ? serializeLocalParty(store, party) : null,
+    weatherCells: store.weatherCells,
+    portMarkets: buildPortMarkets(store.weatherCells),
+    isLocalMode: true as const,
+  };
+}
+
+export function localLogout() {
+  const store = loadStore();
+  store.activeUserId = null;
+  saveStore(store);
 }
 
 export function tickLocalSimulation(userId: string) {
@@ -798,6 +1178,12 @@ export function localGameAction(
     ) {
       return fail(400, 'Ongeldige kustcoördinaten geselecteerd.');
     }
+    if (!isPointOnOceanCoastline(numLon, numLat)) {
+      return fail(
+        400,
+        'Een haven kan alleen worden gebouwd op een kustlijn aan water, niet op een landgrens.'
+      );
+    }
     const chosenTier: PortTier =
       body.tier === 'medium' || body.tier === 'large' ? body.tier : 'small';
     if (company.customPorts.length >= 24) {
@@ -830,12 +1216,140 @@ export function localGameAction(
     company.balance -= cost;
     company.customPorts.push(newCity);
     company.ports[customId] = createBuiltPort(customId, chosenTier);
+    for (const ship of company.ships) {
+      if (!ship.voyage && !ship.refuelDivert && !ship.currentPortId) {
+        ship.currentPortId = customId;
+      }
+    }
     appendLog(
       company,
       'purchase',
       `Eigen kusthaven gebouwd: ${cleanName} (${PORT_TIER_SPECS[chosenTier].label} · -€${cost.toLocaleString('nl-NL')}).`
     );
     return ok({ customPort: newCity });
+  }
+
+  if (url === '/api/game/rig/custom/build') {
+    const cleanName = typeof body.name === 'string' ? body.name.trim().slice(0, 32) : '';
+    if (cleanName.length < 2) {
+      return fail(400, 'Geef een boorplatformnaam op (minimaal 2 tekens).');
+    }
+    const numLon = Number(body.lon);
+    const numLat = Number(body.lat);
+    if (
+      !Number.isFinite(numLon) ||
+      !Number.isFinite(numLat) ||
+      numLon < -180 ||
+      numLon > 180 ||
+      numLat < -65 ||
+      numLat > 78
+    ) {
+      return fail(400, 'Ongeldige watercoördinaten geselecteerd.');
+    }
+    if (!isPointOnWater(numLon, numLat)) {
+      return fail(400, 'Een boorplatform kan alleen op open water worden gebouwd (niet op land)!');
+    }
+    if (company.customRigs.length >= 24) {
+      return fail(400, 'Maximaal 24 eigen boorplatformen bereikt.');
+    }
+    const allNodes = [
+      ...getAllPorts(company.customPorts).map((p) => ({ name: p.name, lon: p.lon, lat: p.lat })),
+      ...getAllOilRigs(company.customRigs).map((r) => ({ name: r.name, lon: r.lon, lat: r.lat })),
+      ...getAllFuelStations(company.customFuelStations).map((f) => ({ name: f.name, lon: f.lon, lat: f.lat })),
+    ];
+    const tooClose = allNodes.find((n) => haversineNm(numLon, numLat, n.lon, n.lat) < 35);
+    if (tooClose) {
+      return fail(400, `Deze zeelocatie ligt te dicht bij ${tooClose.name} (minimaal 35 nm afstand).`);
+    }
+    if (company.balance < OIL_RIG_BUILD_COST) {
+      return fail(
+        400,
+        `Onvoldoende saldo (€${OIL_RIG_BUILD_COST.toLocaleString('nl-NL')} nodig).`
+      );
+    }
+    const rigId = `rig-custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const newRig: OilRig = {
+      id: rigId,
+      name: cleanName,
+      region: 'Open Zee (Eigen)',
+      lon: Number(numLon.toFixed(3)),
+      lat: Number(numLat.toFixed(3)),
+      isCustom: true,
+      pirateRiskZone: Math.abs(numLat) < 20 && numLon > 35 && numLon < 108,
+      maxFoodCapacity: 0,
+      oilBuyPricePerContainer: OIL_RIG_OIL_BUY_PRICE_PER_CONTAINER,
+      description: `Eigen boorplatform ${cleanName}: goedkoop bijtanken (€${OWNED_REFUEL_PRICE_PER_LITER.toFixed(2)}/L) & ruwe olie inkopen om te verhandelen.`,
+    };
+    company.balance -= OIL_RIG_BUILD_COST;
+    company.customRigs.push(newRig);
+    appendLog(
+      company,
+      'purchase',
+      `Eigen boorplatform gebouwd op zee: ${cleanName} (-€${OIL_RIG_BUILD_COST.toLocaleString('nl-NL')}).`
+    );
+    return ok({ customRig: newRig });
+  }
+
+  if (url === '/api/game/fuel-station/custom/build') {
+    const cleanName = typeof body.name === 'string' ? body.name.trim().slice(0, 32) : '';
+    if (cleanName.length < 2) {
+      return fail(400, 'Geef een naam op voor het fuel station (minimaal 2 tekens).');
+    }
+    const numLon = Number(body.lon);
+    const numLat = Number(body.lat);
+    if (
+      !Number.isFinite(numLon) ||
+      !Number.isFinite(numLat) ||
+      numLon < -180 ||
+      numLon > 180 ||
+      numLat < -65 ||
+      numLat > 78
+    ) {
+      return fail(400, 'Ongeldige kustcoördinaten geselecteerd.');
+    }
+    if (!isPointCoastalLand(numLon, numLat)) {
+      return fail(
+        400,
+        'Een fuel station moet op het land worden gebouwd en direct in contact staan met water!'
+      );
+    }
+    if (company.customFuelStations.length >= 24) {
+      return fail(400, 'Maximaal 24 eigen fuel stations bereikt.');
+    }
+    const allNodes = [
+      ...getAllPorts(company.customPorts).map((p) => ({ name: p.name, lon: p.lon, lat: p.lat })),
+      ...getAllOilRigs(company.customRigs).map((r) => ({ name: r.name, lon: r.lon, lat: r.lat })),
+      ...getAllFuelStations(company.customFuelStations).map((f) => ({ name: f.name, lon: f.lon, lat: f.lat })),
+    ];
+    const tooClose = allNodes.find((n) => haversineNm(numLon, numLat, n.lon, n.lat) < 35);
+    if (tooClose) {
+      return fail(400, `Deze kustlocatie ligt te dicht bij ${tooClose.name} (minimaal 35 nm afstand).`);
+    }
+    if (company.balance < FUEL_STATION_BUILD_COST) {
+      return fail(
+        400,
+        `Onvoldoende saldo (€${FUEL_STATION_BUILD_COST.toLocaleString('nl-NL')} nodig).`
+      );
+    }
+    const fuelId = `fuel-custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const newFuel: FuelStation = {
+      id: fuelId,
+      name: cleanName,
+      region: 'Kustlijn (Eigen)',
+      lon: Number(numLon.toFixed(3)),
+      lat: Number(numLat.toFixed(3)),
+      isCustom: true,
+      pirateRiskZone: Math.abs(numLat) < 20 && numLon > 35 && numLon < 108,
+      description: `Eigen fuel station aan het water: schepen tanken hier tegen eigenaarsprijs (€${OWNED_REFUEL_PRICE_PER_LITER.toFixed(2)}/L).`,
+    };
+    company.balance -= FUEL_STATION_BUILD_COST;
+    company.customFuelStations.push(newFuel);
+    appendLog(
+      company,
+      'purchase',
+      `Eigen Fuel Station gebouwd aan het water: ${cleanName} (-€${FUEL_STATION_BUILD_COST.toLocaleString('nl-NL')}).`
+    );
+    return ok({ customFuelStation: newFuel });
   }
 
   if (url === '/api/game/port/upgrade') {
@@ -1050,10 +1564,12 @@ export function localGameAction(
       return fail(400, 'Ongeldig scheepstype.');
     }
     const targetPort = getPortById(
-      typeof body.portId === 'string' ? body.portId : 'rotterdam',
+      typeof body.portId === 'string' ? body.portId : '',
       company.customPorts
     );
-    if (!targetPort) return fail(400, 'Ongeldige haven gekozen.');
+    if (!targetPort) {
+      return fail(400, 'Geen haven gekozen. Bouw eerst een eigen haven aan de kust.');
+    }
     const spec = SHIP_CLASSES[classId as ShipClassId];
     const size = shipClassToSize(spec.id);
     if (!hasFreeStandplaats(company, spec.id)) {
@@ -1100,6 +1616,22 @@ export function localGameAction(
     return ok();
   }
 
+  if (url === '/api/game/ship/rename') {
+    if (typeof body.shipId !== 'string' || typeof body.name !== 'string') {
+      return fail(400, 'Ongeldige aanvraag.');
+    }
+    const cleanName = body.name.replace(/\s+/g, ' ').trim();
+    if (cleanName.length < 2 || cleanName.length > 32) {
+      return fail(400, 'Scheepsnaam moet tussen 2 en 32 tekens zijn.');
+    }
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship) return fail(404, 'Schip niet gevonden.');
+    const oldName = ship.name;
+    ship.name = cleanName;
+    appendLog(company, 'purchase', `Schip hernoemd: ${oldName} -> ${cleanName}.`);
+    return ok();
+  }
+
   if (url === '/api/game/ship/upgrade') {
     const validUpgrades: UpgradeType[] = ['containers', 'engine', 'speed', 'security'];
     if (typeof body.shipId !== 'string' || !validUpgrades.includes(body.upgradeType)) {
@@ -1140,17 +1672,44 @@ export function localGameAction(
   if (url === '/api/game/ship/refuel') {
     const ship = company.ships.find((s) => s.id === body.shipId);
     if (!ship || !ship.currentPortId || ship.voyage) {
-      return fail(400, 'Schip moet aangemeerd liggen in een haven om te tanken.');
+      return fail(
+        400,
+        'Schip moet aangemeerd liggen in een haven, boorplatform of fuel station om te tanken.'
+      );
     }
     const maxCap = getShipTankCapacity(ship);
     const spaceLeft = Math.max(0, maxCap - ship.fuelLiters);
     if (spaceLeft <= 0.05) return fail(400, 'Brandstoftank is al vol.');
-    const pricePerLiter = getRefuelPricePerLiter(ship.currentPortId, company.ownedRefuelStations);
+    const portHere = getPortById(ship.currentPortId, company.customPorts);
+    const rigHere = getOilRigById(ship.currentPortId, company.customRigs);
+    const fuelHere = getFuelStationById(ship.currentPortId, company.customFuelStations);
+    const isOwnedPort = Boolean(company.ports[ship.currentPortId]);
+    const canRefuelHere =
+      isOwnedPort || Boolean(rigHere) || Boolean(fuelHere) || Boolean(portHere?.hasFuel);
+    if (!canRefuelHere) {
+      return fail(
+        400,
+        'Deze haven heeft geen tankstation (alleen goederenruil). Tank in Rotterdam, New York, Kaapstad, Singapore, bij een boorplatform, fuel station of uw eigen haven.'
+      );
+    }
+    const isDiscounted = isOwnedPort || Boolean(rigHere?.isCustom) || Boolean(fuelHere?.isCustom);
+    const pricePerLiter = isDiscounted ? OWNED_REFUEL_PRICE_PER_LITER : MAP_REFUEL_PRICE_PER_LITER;
     const cost = Number((spaceLeft * pricePerLiter).toFixed(2));
     if (company.balance < cost) return fail(400, `Onvoldoende saldo (€${cost.toFixed(2)} nodig).`);
     company.balance = Number((company.balance - cost).toFixed(2));
     ship.fuelLiters = maxCap;
-    appendLog(company, 'purchase', `${ship.name} volgetankt (€${cost.toFixed(2)}).`);
+    const locName =
+      getLocationById(
+        ship.currentPortId,
+        company.customPorts,
+        company.customRigs,
+        company.customFuelStations
+      )?.name || 'locatie';
+    appendLog(
+      company,
+      'purchase',
+      `${ship.name} volgetankt bij ${locName} (€${pricePerLiter.toFixed(2)}/L · €${cost.toFixed(2)}).`
+    );
     return ok({ ship });
   }
 
@@ -1179,18 +1738,34 @@ export function localGameAction(
       return fail(400, 'Schip is momenteel onderweg of bezet met laden/ontladen.');
     }
     const destinationPortId = body.destinationPortId;
-    if (
-      typeof destinationPortId !== 'string' ||
-      !getPortById(destinationPortId, company.customPorts)
-    ) {
-      return fail(400, 'Ongeldige bestemmingshaven.');
+    const originLoc = getLocationById(
+      ship.currentPortId,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    );
+    const destLoc =
+      typeof destinationPortId === 'string'
+        ? getLocationById(
+            destinationPortId,
+            company.customPorts,
+            company.customRigs,
+            company.customFuelStations
+          )
+        : undefined;
+    if (!originLoc || !destLoc) {
+      return fail(400, 'Ongeldige bestemming gekozen.');
     }
     if (destinationPortId === ship.currentPortId) {
-      return fail(400, 'Kies een andere bestemmingshaven.');
+      return fail(400, 'Kies een andere bestemming.');
     }
 
-    const originBuilt = company.ports[ship.currentPortId];
-    const destBuilt = company.ports[destinationPortId];
+    const originRig = originLoc.rig;
+    const destRig = destLoc.rig;
+    const originFuel = originLoc.fuelStation;
+    const destFuel = destLoc.fuelStation;
+    const originBuilt = originRig || originFuel ? undefined : company.ports[ship.currentPortId];
+    const destBuilt = destRig || destFuel ? undefined : company.ports[destinationPortId];
     if (originBuilt && !canPortHandleShip(originBuilt, ship.classId)) {
       return fail(400, 'Uw eigen vertrekhaven is te klein/ondiep voor dit schip.');
     }
@@ -1203,56 +1778,192 @@ export function localGameAction(
       destinationPortId,
       ship,
       store.weatherCells,
-      company.customPorts
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
     );
     if (!plan.withinShipRange) {
       return fail(400, `Deze route (${plan.durationHours}u) overschrijdt het bereik van dit schip.`);
     }
     if (ship.fuelLiters <= 0) {
-      return fail(400, 'Brandstof is op (0 L)! Tank eerst bij het Refuel Station.');
+      return fail(400, 'Brandstof is op (0 L)! Tank het schip eerst vol.');
     }
 
-    const offers = generateCargoOffers(ship.currentPortId, destinationPortId, plan.distanceNm);
     const offerIds: string[] = Array.isArray(body.selectedOfferIds) ? body.selectedOfferIds : [];
-    const chosenOffers = offers.filter((o) => offerIds.includes(o.id));
-    if (chosenOffers.length === 0) {
-      return fail(400, 'Selecteer minimaal één vrachtcontract om te vertrekken.');
-    }
-
     let remainingCap = getShipMaxContainers(ship);
     const cargoBatches = [];
     let totalContainers = 0;
     let expectedPayout = 0;
-    for (const offer of chosenOffers) {
-      if (remainingCap <= 0) break;
-      const loaded = Math.min(remainingCap, offer.containers);
-      const payout = Math.round(loaded * offer.payoutPerContainer);
-      cargoBatches.push({
-        id: offer.id,
-        cargoName: offer.cargoName,
-        category: offer.category,
-        containers: loaded,
-        payoutTotal: payout,
-      });
-      totalContainers += loaded;
-      expectedPayout += payout;
-      remainingCap -= loaded;
+    let purchaseCostPaid = 0;
+    let loadingFeePaid = 0;
+    let cargoMode: VoyageCargoMode = 'freight';
+
+    if (originFuel || destFuel) {
+      if (offerIds.length > 0) {
+        return fail(
+          400,
+          'Bij een Fuel Station kunt u alleen leeg naartoe of vandaan varen om te tanken (geen vrachtvervoer).'
+        );
+      }
+      cargoMode = 'empty_reposition';
+    } else if (destRig?.isCustom) {
+      if (offerIds.length > 0) {
+        return fail(
+          400,
+          'Op een eigen boorplatform kunt u geen voedselartikelen of vracht verkopen.'
+        );
+      }
+      cargoMode = 'empty_reposition';
+    } else if (destRig && !destRig.isCustom) {
+      if (offerIds.length === 0) {
+        cargoMode = 'empty_reposition';
+      } else if (originRig || originFuel) {
+        return fail(400, 'Voedselmiddelen moeten vanuit een haven worden ingeladen.');
+      } else {
+        const quota = getRemainingRigFoodQuota(destRig.id, company.rigFoodTracker);
+        if (quota.remaining <= 0) {
+          return fail(
+            400,
+            `${destRig.name} heeft al het maximum aan voedselmiddelen (${OIL_RIG_FOOD_MAX_CONTAINERS} TEU). Wacht tot de 3-uur reset.`
+          );
+        }
+        const foodOffers = getFoodSupplyOffers(
+          ship.currentPortId,
+          destRig,
+          plan.distanceNm,
+          quota.remaining
+        );
+        const chosenFood = foodOffers.filter((o) => offerIds.includes(o.id));
+        if (chosenFood.length === 0) {
+          return fail(400, 'Ongeldige voedselzending gekozen.');
+        }
+        remainingCap = Math.min(remainingCap, quota.remaining);
+        for (const offer of chosenFood) {
+          if (remainingCap <= 0) break;
+          const loaded = Math.min(remainingCap, offer.containers);
+          const payout = Math.round(loaded * offer.payoutPerContainer);
+          cargoBatches.push({
+            id: offer.id,
+            cargoName: offer.cargoName,
+            category: offer.category,
+            containers: loaded,
+            payoutTotal: payout,
+          });
+          totalContainers += loaded;
+          expectedPayout += payout;
+          remainingCap -= loaded;
+        }
+        cargoMode = 'food_supply';
+        const originFees = computePortCargoFees(
+          ship.currentPortId,
+          totalContainers,
+          Boolean(originBuilt),
+          company.customPorts
+        );
+        loadingFeePaid = originFees.loadingFee;
+        if (company.balance < loadingFeePaid) {
+          return fail(
+            400,
+            `Onvoldoende saldo voor inlaadkosten (€${loadingFeePaid.toLocaleString('nl-NL')} nodig).`
+          );
+        }
+        company.balance -= loadingFeePaid;
+        const existing = company.rigFoodTracker[destRig.id] || {
+          deliveredContainers: 0,
+          remainingResetHours: 0,
+        };
+        company.rigFoodTracker[destRig.id] = {
+          deliveredContainers: Math.min(
+            OIL_RIG_FOOD_MAX_CONTAINERS,
+            existing.deliveredContainers + totalContainers
+          ),
+          remainingResetHours:
+            existing.remainingResetHours > 0
+              ? existing.remainingResetHours
+              : OIL_RIG_FOOD_RESET_HOURS,
+        };
+      }
+    } else if (originRig?.isCustom) {
+      if (offerIds.length === 0) {
+        cargoMode = 'empty_reposition';
+      } else {
+        const oilOffers = getOilTradeOffers(originRig, destinationPortId, plan.distanceNm);
+        const chosenOil = oilOffers.filter((o) => offerIds.includes(o.id));
+        if (chosenOil.length === 0) {
+          return fail(400, 'Ongeldige oliepartij gekozen.');
+        }
+        for (const offer of chosenOil) {
+          if (remainingCap <= 0) break;
+          const loaded = Math.min(remainingCap, offer.containers);
+          const payout = Math.round(loaded * offer.payoutPerContainer);
+          cargoBatches.push({
+            id: offer.id,
+            cargoName: offer.cargoName,
+            category: offer.category,
+            containers: loaded,
+            payoutTotal: payout,
+          });
+          totalContainers += loaded;
+          expectedPayout += payout;
+          remainingCap -= loaded;
+        }
+        purchaseCostPaid = totalContainers * OIL_RIG_OIL_BUY_PRICE_PER_CONTAINER;
+        if (company.balance < purchaseCostPaid) {
+          return fail(
+            400,
+            `Onvoldoende saldo om ${totalContainers} TEU ruwe olie in te kopen (€${purchaseCostPaid.toLocaleString('nl-NL')} nodig).`
+          );
+        }
+        company.balance -= purchaseCostPaid;
+        cargoMode = 'oil_trade';
+      }
+    } else if (originRig && !originRig.isCustom) {
+      if (offerIds.length > 0) {
+        return fail(400, 'Vanaf een publiek boorplatform kunt u alleen leeg naar een haven varen.');
+      }
+      cargoMode = 'empty_reposition';
+    } else {
+      const offers = generateCargoOffers(ship.currentPortId, destinationPortId, plan.distanceNm);
+      const chosenOffers = offers.filter((o) => offerIds.includes(o.id));
+      if (chosenOffers.length === 0) {
+        return fail(400, 'Selecteer minimaal één vrachtcontract om te vertrekken.');
+      }
+      for (const offer of chosenOffers) {
+        if (remainingCap <= 0) break;
+        const loaded = Math.min(remainingCap, offer.containers);
+        const payout = Math.round(loaded * offer.payoutPerContainer);
+        purchaseCostPaid += Math.round(loaded * (offer.buyPricePerContainer ?? 0));
+        cargoBatches.push({
+          id: offer.id,
+          cargoName: offer.cargoName,
+          category: offer.category,
+          containers: loaded,
+          payoutTotal: payout,
+        });
+        totalContainers += loaded;
+        expectedPayout += payout;
+        remainingCap -= loaded;
+      }
+      const originFees = computePortCargoFees(
+        ship.currentPortId,
+        totalContainers,
+        Boolean(originBuilt),
+        company.customPorts
+      );
+      loadingFeePaid = originFees.loadingFee;
+      const totalUpfront = loadingFeePaid + purchaseCostPaid;
+      if (company.balance < totalUpfront) {
+        return fail(
+          400,
+          `Onvoldoende saldo voor inkoop & inlaadkosten (€${totalUpfront.toLocaleString('nl-NL')} nodig).`
+        );
+      }
+      company.balance -= purchaseCostPaid;
+      company.balance -= loadingFeePaid;
+      cargoMode = 'freight';
     }
 
-    const originFees = computePortCargoFees(
-      ship.currentPortId,
-      totalContainers,
-      Boolean(originBuilt),
-      company.customPorts
-    );
-    if (company.balance < originFees.loadingFee) {
-      return fail(
-        400,
-        `Onvoldoende saldo voor inlaadkosten (€${originFees.loadingFee.toLocaleString('nl-NL')} nodig).`
-      );
-    }
-    company.balance -= originFees.loadingFee;
-    ship.pendingVoyage = {
+    const pending = {
       id: `voy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       originPortId: ship.currentPortId,
       destinationPortId,
@@ -1267,16 +1978,39 @@ export function localGameAction(
       totalContainers,
       expectedPayout,
       weatherImpact: plan.weather,
-      loadingFeePaid: originFees.loadingFee,
+      cargoMode,
+      purchaseCostPaid,
+      loadingFeePaid,
       eventChecked: false,
       eventTriggered: false,
     };
-    ship.activity = 'queued_load';
-    ship.activityProgress = 0;
-    ship.activityDurationHours = 0;
-    ship.assignedStationId = null;
-    tryAllocateBerthForShip(company, ship);
-    appendLog(company, 'voyage', `${ship.name} bereidt vertrek voor (${totalContainers} containers).`);
+
+    if (totalContainers === 0) {
+      ship.voyage = pending;
+      ship.pendingVoyage = null;
+      ship.currentPortId = null;
+      ship.activity = 'idle';
+      ship.activityProgress = 0;
+      ship.activityDurationHours = 0;
+      ship.assignedStationId = null;
+      appendLog(
+        company,
+        'voyage',
+        `${ship.name} is leeg uitgevaren van ${originLoc.name} naar ${destLoc.name} (${plan.durationHours}u).`
+      );
+    } else {
+      ship.pendingVoyage = pending;
+      ship.activity = 'queued_load';
+      ship.activityProgress = 0;
+      ship.activityDurationHours = 0;
+      ship.assignedStationId = null;
+      tryAllocateBerthForShip(company, ship);
+      appendLog(
+        company,
+        'voyage',
+        `${ship.name} bereidt vertrek voor (${totalContainers} containers naar ${destLoc.name}).`
+      );
+    }
     return ok({ ship });
   }
 

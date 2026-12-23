@@ -42,7 +42,11 @@ export function AuthScreen({ theme, onToggleTheme, onAuthenticated }: AuthScreen
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify(body),
       });
       const contentType = res.headers.get('content-type') || '';

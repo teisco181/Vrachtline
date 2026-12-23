@@ -1,22 +1,27 @@
 import React, { useState } from 'react';
-import { ArrowUpCircle, Box, Fuel, Gauge, Plus, Shield, Ship, Trash2, X } from 'lucide-react';
+import { ArrowUpCircle, Box, Check, Fuel, Gauge, Pencil, Plus, Shield, Ship, Trash2, X } from 'lucide-react';
 import {
   type BuiltPort,
   canPortHandleShip,
   formatEur,
+  type FuelStation,
   getContainerSlotCost,
   getContainerSlotsBatchCost,
   getFleetSizeCounts,
   getAllPorts,
-  getPortById,
-  getShipFuelPerNm,
+  getLocationById,
+  getShipFuelPerDay,
+  getShipFuelPerKm,
   getShipMaxContainers,
   getShipSellValue,
   getShipSizeLabel,
+  getShipSpeedKmh,
   getShipSpeedKnots,
   getShipTankCapacity,
   getShipTotalGuards,
   getUpgradeCost,
+  NM_TO_KM,
+  type OilRig,
   PlayerShip,
   PORT_TIER_SPECS,
   PortCity,
@@ -37,12 +42,15 @@ interface ShipyardModalProps {
   ships: PlayerShip[];
   builtPorts: Record<string, BuiltPort>;
   customPorts: PortCity[];
+  customRigs: OilRig[];
+  customFuelStations: FuelStation[];
   standplaatsen: StandplaatsenPool;
   initialTab?: 'buy' | 'upgrade';
   initialShipId?: string | null;
   onClose: () => void;
   onBuyShip: (classId: ShipClassId, shipName: string, portId: string) => Promise<void>;
   onSellShip: (shipId: string) => Promise<void>;
+  onRenameShip: (shipId: string, newName: string) => Promise<void>;
   onBuyStandplaats: (size: ShipSizeCategory) => Promise<void>;
   onUpgradeShip: (shipId: string, upgradeType: UpgradeType, amount?: number) => Promise<void>;
   onUpdateSecurityZones: (shipId: string, zones: Record<ShipZoneId, number>) => Promise<void>;
@@ -57,7 +65,7 @@ const OTHER_UPGRADES: {
   {
     type: 'engine',
     label: 'Motorefficiëntie',
-    effect: '-8% brandstofverbruik per zeemijl (L/nm)',
+    effect: '-8% brandstofverbruik per km (L/km)',
     icon: Fuel,
   },
   {
@@ -79,33 +87,39 @@ export function ShipyardModal({
   ships,
   builtPorts,
   customPorts,
+  customRigs,
+  customFuelStations,
   standplaatsen,
   initialTab = 'buy',
   initialShipId,
   onClose,
   onBuyShip,
   onSellShip,
+  onRenameShip,
   onBuyStandplaats,
   onUpgradeShip,
   onUpdateSecurityZones,
 }: ShipyardModalProps) {
+  const builtPortList = getAllPorts(customPorts).filter((p) => Boolean(builtPorts[p.id]));
   const [tab, setTab] = useState<'buy' | 'upgrade'>(initialTab);
-  const [selectedPortId, setSelectedPortId] = useState(
-    Object.keys(builtPorts)[0] || 'rotterdam'
-  );
+  const [selectedPortId, setSelectedPortId] = useState(builtPortList[0]?.id || '');
   const [customShipName, setCustomShipName] = useState('');
   const [selectedShipId, setSelectedShipId] = useState<string>(
     initialShipId || ships[0]?.id || ''
   );
+  const [editingName, setEditingName] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const effectivePortId = builtPorts[selectedPortId] ? selectedPortId : builtPortList[0]?.id || '';
   const activeShip = ships.find((s) => s.id === selectedShipId) || ships[0];
   const fleetCounts = getFleetSizeCounts(ships);
 
   const handleBuy = async (classId: ShipClassId) => {
+    if (!effectivePortId) return;
     setBusy(true);
     try {
-      await onBuyShip(classId, customShipName.trim(), selectedPortId);
+      await onBuyShip(classId, customShipName.trim(), effectivePortId);
       setCustomShipName('');
     } finally {
       setBusy(false);
@@ -227,17 +241,20 @@ export function ShipyardModal({
                 className="px-3 py-1.5 text-xs bg-white dark:bg-[#09131d] border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-amber-500"
               />
               <select
-                value={selectedPortId}
+                value={effectivePortId}
                 onChange={(e) => setSelectedPortId(e.target.value)}
-                className="px-3 py-1.5 text-xs bg-white dark:bg-[#09131d] border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                disabled={builtPortList.length === 0}
+                className="px-3 py-1.5 text-xs bg-white dark:bg-[#09131d] border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
               >
-                {getAllPorts(customPorts)
-                  .filter((p) => Boolean(builtPorts[p.id]))
-                  .map((p) => (
+                {builtPortList.length === 0 ? (
+                  <option value="">Bouw eerst een kusthaven</option>
+                ) : (
+                  builtPortList.map((p) => (
                     <option key={p.id} value={p.id}>
                       Afleveren in {p.name} ({PORT_TIER_SPECS[builtPorts[p.id].tier].label})
                     </option>
-                  ))}
+                  ))
+                )}
               </select>
             </div>
           )}
@@ -302,8 +319,8 @@ export function ShipyardModal({
                   const totalSlots = standplaatsen[size] ?? 0;
                   const hasSlot = usedSlots < totalSlots;
                   const canAfford = balance >= spec.price;
-                  const deliveryBuilt = builtPorts[selectedPortId];
-                  const portFits = canPortHandleShip(deliveryBuilt, cid);
+                  const deliveryBuilt = effectivePortId ? builtPorts[effectivePortId] : undefined;
+                  const portFits = deliveryBuilt ? canPortHandleShip(deliveryBuilt, cid) : false;
                   const sizeLabel = getShipSizeLabel(size);
 
                   return (
@@ -339,9 +356,12 @@ export function ShipyardModal({
                             </div>
                           </div>
                           <div>
-                            <span className="text-slate-500 dark:text-slate-400">Brandstoftank</span>
+                            <span className="text-slate-500 dark:text-slate-400">
+                              Tank / Verbruik
+                            </span>
                             <div className="text-slate-900 dark:text-white font-semibold font-mono">
-                              {spec.fuelCapacityLiters} Liter
+                              {spec.fuelCapacityLiters.toLocaleString('nl-NL')} L ·{' '}
+                              {Math.round(spec.fuelPerNm / NM_TO_KM)} L/km
                             </div>
                           </div>
                           <div>
@@ -371,17 +391,19 @@ export function ShipyardModal({
                           </div>
                           <button
                             type="button"
-                            disabled={!canAfford || !portFits || !hasSlot || busy}
+                            disabled={!deliveryBuilt || !canAfford || !portFits || !hasSlot || busy}
                             onClick={() => handleBuy(cid)}
                             className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 transition-colors cursor-pointer"
                           >
-                            {!hasSlot
-                              ? 'Koop eerst standplaats'
-                              : !portFits
-                                ? 'Haven te klein'
-                                : canAfford
-                                  ? 'Schip Kopen'
-                                  : 'Onvoldoende Saldo'}
+                            {!deliveryBuilt
+                              ? 'Bouw eerst een haven'
+                              : !hasSlot
+                                ? 'Koop eerst standplaats'
+                                : !portFits
+                                  ? 'Haven te klein'
+                                  : canAfford
+                                    ? 'Schip Kopen'
+                                    : 'Onvoldoende Saldo'}
                           </button>
                         </div>
                       </div>
@@ -404,7 +426,10 @@ export function ShipyardModal({
                   </label>
                   <select
                     value={activeShip.id}
-                    onChange={(e) => setSelectedShipId(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedShipId(e.target.value);
+                      setEditingName(false);
+                    }}
                     className="w-full px-3 py-2 text-sm bg-white dark:bg-[#09131d] border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                   >
                     {ships.map((s) => (
@@ -413,6 +438,62 @@ export function ShipyardModal({
                       </option>
                     ))}
                   </select>
+
+                  {editingName ? (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const clean = renameDraft.trim();
+                        if (clean.length < 2 || busy) return;
+                        setBusy(true);
+                        try {
+                          await onRenameShip(activeShip.id, clean);
+                          setEditingName(false);
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="mt-2 flex items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        maxLength={32}
+                        autoFocus
+                        placeholder="Nieuwe scheepsnaam..."
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white dark:bg-[#09131d] border border-amber-400 rounded-lg text-slate-900 dark:text-white focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy || renameDraft.trim().length < 2}
+                        className="p-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-white cursor-pointer"
+                        title="Opslaan"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingName(false)}
+                        className="p-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                        title="Annuleren"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameDraft(activeShip.name);
+                        setEditingName(true);
+                      }}
+                      className="mt-2 w-full px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Naam aanpassen</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 aspect-video">
@@ -426,8 +507,29 @@ export function ShipyardModal({
                       {activeShip.refuelDivert
                         ? `Uitwijken naar ${activeShip.refuelDivert.stationName}`
                         : activeShip.voyage
-                          ? `Op zee naar ${getPortById(activeShip.voyage.destinationPortId, customPorts)?.name}`
-                          : `Haven van ${getPortById(activeShip.currentPortId || '', customPorts)?.name}`}
+                          ? (() => {
+                              const dest = getLocationById(
+                                activeShip.voyage.destinationPortId,
+                                customPorts,
+                                customRigs,
+                                customFuelStations
+                              );
+                              return `Op zee naar ${dest?.name || 'Onbekende locatie'}`;
+                            })()
+                          : activeShip.currentPortId
+                            ? (() => {
+                                const loc = getLocationById(
+                                  activeShip.currentPortId,
+                                  customPorts,
+                                  customRigs,
+                                  customFuelStations
+                                );
+                                if (!loc) return 'Wacht op eerste haven';
+                                if (loc.kind === 'rig') return `Boorplatform ${loc.name}`;
+                                if (loc.kind === 'fuel') return `Fuel Station ${loc.name}`;
+                                return `Haven van ${loc.name}`;
+                              })()
+                            : 'Wacht op eerste haven'}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -440,19 +542,21 @@ export function ShipyardModal({
                   <div className="flex justify-between">
                     <span className="text-slate-500 dark:text-slate-400">Snelheid</span>
                     <span className="text-slate-900 dark:text-white font-mono">
-                      {getShipSpeedKnots(activeShip)} kn
+                      {getShipSpeedKnots(activeShip)} kn ({getShipSpeedKmh(activeShip)} km/u)
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500 dark:text-slate-400">Brandstoftank</span>
                     <span className="text-slate-900 dark:text-white font-mono">
-                      {activeShip.fuelLiters.toFixed(1)} / {getShipTankCapacity(activeShip)} L
+                      {Math.round(activeShip.fuelLiters).toLocaleString('nl-NL')} /{' '}
+                      {getShipTankCapacity(activeShip).toLocaleString('nl-NL')} L
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500 dark:text-slate-400">Verbruik</span>
                     <span className="text-slate-900 dark:text-white font-mono">
-                      {(getShipFuelPerNm(activeShip) * 100).toFixed(1)} L / 100 nm
+                      {getShipFuelPerKm(activeShip).toFixed(0)} L/km (~
+                      {getShipFuelPerDay(activeShip).toLocaleString('nl-NL')} L/dag)
                     </span>
                   </div>
                   <div className="flex justify-between">

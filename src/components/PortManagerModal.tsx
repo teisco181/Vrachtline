@@ -3,7 +3,6 @@ import {
   Anchor,
   ArrowUpCircle,
   Building2,
-  Fuel,
   Plus,
   Ship,
   Users,
@@ -17,19 +16,13 @@ import {
   computePortOccupancy,
   DEPTH_SPECS,
   formatEur,
-  formatEurDecimal,
   getAllPorts,
-  getAllRefuelStations,
   getCraneBuyCost,
   getFleetSizeCounts,
   getPortBuildCost,
   getPortUpgradeCost,
-  getRefuelPricePerLiter,
-  getRefuelStationById,
   getStationBuyCost,
   getStationUpgradeCost,
-  MAP_REFUEL_PRICE_PER_LITER,
-  OWNED_REFUEL_PRICE_PER_LITER,
   PlayerShip,
   PORT_TIER_SPECS,
   PortCity,
@@ -48,11 +41,10 @@ interface PortManagerModalProps {
   balance: number;
   builtPorts: Record<string, BuiltPort>;
   customPorts: PortCity[];
-  ownedRefuelStations: Record<string, boolean>;
   standplaatsen: StandplaatsenPool;
   ships: PlayerShip[];
   initialPortId?: string | null;
-  initialSection?: 'ports' | 'refuel' | 'standplaatsen';
+  initialSection?: 'ports' | 'standplaatsen';
   onClose: () => void;
   onBuildPort: (portId: string, tier: PortTier) => Promise<void>;
   onStartCoastalBuild: () => void;
@@ -62,7 +54,6 @@ interface PortManagerModalProps {
   onBuyStationCrane: (portId: string, stationId: string) => Promise<void>;
   onUpgradePortDepth: (portId: string) => Promise<void>;
   onHirePortStaff: (portId: string) => Promise<void>;
-  onBuyRefuelStation: (stationId: string) => Promise<void>;
   onBuyStandplaats: (size: ShipSizeCategory) => Promise<void>;
 }
 
@@ -70,7 +61,6 @@ export function PortManagerModal({
   balance,
   builtPorts,
   customPorts,
-  ownedRefuelStations,
   standplaatsen,
   ships,
   initialPortId,
@@ -84,24 +74,23 @@ export function PortManagerModal({
   onBuyStationCrane,
   onUpgradePortDepth,
   onHirePortStaff,
-  onBuyRefuelStation,
   onBuyStandplaats,
 }: PortManagerModalProps) {
   const allPorts = getAllPorts(customPorts);
-  const [section, setSection] = useState<'ports' | 'refuel' | 'standplaatsen'>(initialSection);
+  const [section, setSection] = useState<'ports' | 'standplaatsen'>(
+    initialSection === 'standplaatsen' ? 'standplaatsen' : 'ports'
+  );
   const [selectedPortId, setSelectedPortId] = useState<string>(
     initialPortId && allPorts.some((p) => p.id === initialPortId)
       ? initialPortId
-      : Object.keys(builtPorts)[0] || 'london'
+      : Object.keys(builtPorts)[0] || allPorts[0]?.id || ''
   );
   const [filter, setFilter] = useState<'all' | 'built' | 'unbuilt'>('all');
   const [busy, setBusy] = useState(false);
 
-  const selectedCity = allPorts.find((p) => p.id === selectedPortId) || allPorts[0];
-  const built = builtPorts[selectedCity.id];
+  const selectedCity = allPorts.find((p) => p.id === selectedPortId) || allPorts[0] || null;
+  const built = selectedCity ? builtPorts[selectedCity.id] : undefined;
   const occ = built ? computePortOccupancy(built, ships) : null;
-  const allRefuelStations = getAllRefuelStations();
-  const ownedRefuelCount = allRefuelStations.filter((st) => ownedRefuelStations[st.id]).length;
   const fleetCounts = getFleetSizeCounts(ships);
 
   const filteredPorts = allPorts.filter((p) => {
@@ -121,25 +110,25 @@ export function PortManagerModal({
   };
 
   const builtCount = Object.keys(builtPorts).length;
-  const cityStation = getRefuelStationById(selectedCity.id);
-  const cityStationOwned = Boolean(ownedRefuelStations[selectedCity.id]);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl max-h-[90vh] bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-700 rounded-xl flex flex-col overflow-hidden shadow-2xl">
+      <div className="w-full max-w-5xl max-h-[90vh] bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-700 rounded-2xl flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <Building2 className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+            <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center">
+              <Building2 className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+            </div>
             <div>
               <h2
                 className="text-xl font-bold text-slate-900 dark:text-white tracking-wide"
                 style={{ fontFamily: 'var(--font-display)' }}
               >
-                HAVENS, TANKSTATIONS &amp; STANDPLAATSEN
+                HAVENS &amp; STANDPLAATSEN
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Beheer eigen havens ({builtCount}/{allPorts.length}), tankstations ({ownedRefuelCount}/{allRefuelStations.length}) en vlootstandplaatsen
+                Beheer eigen havens ({builtCount}) en vlootstandplaatsen
               </p>
             </div>
           </div>
@@ -154,7 +143,7 @@ export function PortManagerModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+              className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -163,13 +152,13 @@ export function PortManagerModal({
 
         {/* Section Switcher */}
         <div className="px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b1622] flex items-center justify-between gap-2 overflow-x-auto">
-          <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#09131d] rounded-lg border border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-1.5 p-1 bg-slate-200/70 dark:bg-[#09131d] rounded-xl border border-slate-200 dark:border-slate-800">
             <button
               type="button"
               onClick={() => setSection('ports')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
                 section === 'ports'
-                  ? 'bg-amber-500 text-slate-950'
+                  ? 'bg-amber-400 text-slate-950 shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -177,21 +166,10 @@ export function PortManagerModal({
             </button>
             <button
               type="button"
-              onClick={() => setSection('refuel')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                section === 'refuel'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Refuel Stations ({ownedRefuelCount}/{allRefuelStations.length})
-            </button>
-            <button
-              type="button"
               onClick={() => setSection('standplaatsen')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
                 section === 'standplaatsen'
-                  ? 'bg-amber-500 text-slate-950'
+                  ? 'bg-amber-400 text-slate-950 shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
@@ -202,7 +180,7 @@ export function PortManagerModal({
           <button
             type="button"
             onClick={onStartCoastalBuild}
-            className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="px-3.5 py-1.5 bg-emerald-400 hover:bg-emerald-300 border-b-2 border-emerald-600 text-slate-950 font-bold text-xs rounded-xl flex items-center gap-1.5 whitespace-nowrap active:translate-y-[1px] cursor-pointer"
           >
             <Anchor className="w-3.5 h-3.5" />
             <span>Kusthaven op Kaart Bouwen</span>
@@ -210,7 +188,31 @@ export function PortManagerModal({
         </div>
 
         {/* Section 1: Ports & Berth Stations */}
-        {section === 'ports' && (
+        {section === 'ports' && !selectedCity && (
+          <div className="flex-1 flex flex-col items-center justify-center p-10 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+              <Anchor className="w-6 h-6" />
+            </div>
+            <div className="max-w-md space-y-1.5">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Nog geen havens op de wereldkaart
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Alle standaard havens zijn verwijderd. Kies zelf waar u langs een kustlijn uw eigen terminals, laadstations en kranen wilt aanleggen.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onStartCoastalBuild}
+              className="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs rounded-lg flex items-center gap-2 cursor-pointer"
+            >
+              <Anchor className="w-4 h-4" />
+              <span>Kusthaven op Kaart Bouwen</span>
+            </button>
+          </div>
+        )}
+
+        {section === 'ports' && selectedCity && (
           <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
             {/* Left city list */}
             <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col min-h-0 max-h-64 lg:max-h-none bg-slate-50 dark:bg-[#0b1622]">
@@ -263,7 +265,6 @@ export function PortManagerModal({
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                           {city.region}
-                          {ownedRefuelStations[city.id] ? ' · Eigen Tankstation (€0,60/L)' : ''}
                           {city.pirateRiskZone ? ' · Piratenrisico' : ''}
                         </div>
                       </div>
@@ -308,58 +309,6 @@ export function PortManagerModal({
                   </div>
                 </div>
               </div>
-
-              {/* Local Refuel Station Card */}
-              {cityStation && (
-                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 flex-wrap">
-                  <div className="flex items-start gap-3">
-                    <Fuel
-                      className={`w-4 h-4 mt-0.5 shrink-0 ${
-                        cityStationOwned
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-sky-600 dark:text-sky-400'
-                      }`}
-                    />
-                    <div>
-                      <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                        {cityStation.name} —{' '}
-                        <span
-                          className={
-                            cityStationOwned
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-amber-600 dark:text-amber-400'
-                          }
-                        >
-                          {formatEurDecimal(
-                            getRefuelPricePerLiter(cityStation.id, ownedRefuelStations)
-                          )}
-                          /L
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {cityStationOwned
-                          ? 'Eigen station: u betaalt slechts 20% van de map-prijs (€0,60/L).'
-                          : `Map refuel station kost €${MAP_REFUEL_PRICE_PER_LITER.toFixed(2)}/L. Koop eigen station voor 20% prijs (€0,60/L).`}
-                      </div>
-                    </div>
-                  </div>
-
-                  {cityStationOwned ? (
-                    <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                      In eigendom
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={balance < cityStation.buyCost || busy}
-                      onClick={() => handleAction(() => onBuyRefuelStation(cityStation.id))}
-                      className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 font-semibold text-xs rounded-lg whitespace-nowrap cursor-pointer"
-                    >
-                      Station Kopen · {formatEur(cityStation.buyCost)}
-                    </button>
-                  )}
-                </div>
-              )}
 
               {!built ? (
                 /* Unbuilt City: Already accessible as Public Stadshaven, or build own cheaper port */
@@ -770,86 +719,7 @@ export function PortManagerModal({
           </div>
         )}
 
-        {/* Section 2: Refuel Stations Worldwide */}
-        {section === 'refuel' && (
-          <div className="flex-1 overflow-y-auto p-6 space-y-5">
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 flex-wrap">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Refuel Stations op de Wereldkaart (€3,00/L vs Eigen Station €0,60/L)
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Als de brandstof op is moet een schip nieuwe brandstof halen bij een refuel station. Op stations van de map betaalt u €{MAP_REFUEL_PRICE_PER_LITER.toFixed(2)} per liter. Koopt u uw eigen station, dan betaalt u slechts 20% (€{OWNED_REFUEL_PRICE_PER_LITER.toFixed(2)} per liter)!
-                </p>
-              </div>
-              <div className="text-xs font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
-                In eigendom: {ownedRefuelCount} / {allRefuelStations.length}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {allRefuelStations.map((st) => {
-                const isOwned = Boolean(ownedRefuelStations[st.id]);
-                const price = getRefuelPricePerLiter(st.id, ownedRefuelStations);
-                return (
-                  <div
-                    key={st.id}
-                    className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
-                      isOwned
-                        ? 'bg-emerald-50 dark:bg-emerald-950/25 border-emerald-400 dark:border-emerald-500/60'
-                        : 'bg-slate-50 dark:bg-[#0b1622] border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <div>
-                      <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                        <Fuel
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            isOwned
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-sky-600 dark:text-sky-400'
-                          }`}
-                        />
-                        <span>{st.name}</span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {st.kind === 'offshore' ? 'Zee-tankstation op vaarroute' : 'Haventankstation'} · {st.region}
-                      </div>
-                      <div className="text-xs font-mono mt-1 tabular-nums text-slate-700 dark:text-slate-300">
-                        Tarief:{' '}
-                        <span
-                          className={
-                            isOwned
-                              ? 'text-emerald-600 dark:text-emerald-400 font-bold'
-                              : 'text-amber-600 dark:text-amber-400'
-                          }
-                        >
-                          {formatEurDecimal(price)}/L {isOwned ? '(20% eigen tarief)' : '(Map-prijs)'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {isOwned ? (
-                      <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
-                        Eigenaar
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={balance < st.buyCost || busy}
-                        onClick={() => handleAction(() => onBuyRefuelStation(st.id))}
-                        className="px-3 py-2 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 font-semibold text-xs rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Kopen · {formatEur(st.buyCost)}
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Section 3: Standplaatsen Pool */}
+        {/* Section 2: Standplaatsen Pool */}
         {section === 'standplaatsen' && (
           <div className="flex-1 overflow-y-auto p-6 space-y-5">
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800">

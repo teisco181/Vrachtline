@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <!-- Pitched cap on fuel tank -->
+  <path d="M49 19L60 10.5L71 19H49Z" fill="#0F172A" />
+  <!-- Tank with cutout droplet -->
+  <path
+    fill-rule="evenodd"
+    clip-rule="evenodd"
+    d="M50 21H70V42H50V21ZM60 25C60 25 55.3 30.8 55.3 33.8C55.3 36.4 57.4 38.5 60 38.5C62.6 38.5 64.7 36.4 64.7 33.8C64.7 30.8 60 25 60 25Z"
+    fill="#0F172A"
+  />
+  <!-- Horizontal collar platform -->
+  <rect x="47" y="44" width="26" height="4" rx="1" fill="#0F172A" />
+  <!-- Lattice tower frame & X-bracing -->
+  <g stroke="#0F172A" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="51" y1="49" x2="40" y2="98" />
+    <line x1="69" y1="49" x2="80" y2="98" />
+    <line x1="51" y1="50" x2="71.5" y2="63" />
+    <line x1="69" y1="50" x2="48.5" y2="63" />
+    <line x1="48" y1="64" x2="74.5" y2="79" />
+    <line x1="72" y1="64" x2="45.5" y2="79" />
+    <line x1="45" y1="80" x2="79" y2="97" />
+    <line x1="75" y1="80" x2="41" y2="97" />
+  </g>
+  <!-- Solid ground line -->
+  <rect x="14" y="102" width="92" height="5.5" rx="1.5" fill="#0F172A" />
+</svg>
