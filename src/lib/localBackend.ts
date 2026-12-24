@@ -73,6 +73,7 @@ import {
   PartySummary,
   PLAYER_COLORS,
   PlayerShip,
+  PORT_FUEL_STATION_UPGRADE_COST,
   PORT_TIER_SPECS,
   PortCity,
   PortMarket,
@@ -81,6 +82,7 @@ import {
   PortTier,
   PUBLIC_PORT_CRANES,
   SHIP_CLASSES,
+  SMALL_PORT_CRANES,
   SHIP_ZONES,
   ShipClassId,
   shipClassToSize,
@@ -691,11 +693,16 @@ function tryAllocateBerthForShip(company: CompanyState, ship: PlayerShip): boole
     const city = getPortById(ship.currentPortId, company.customPorts);
     if (!city) return false;
     const containers = ship.pendingVoyage?.totalContainers || 1;
-    ship.assignedStationId = '__public__';
+    const isSmall = Boolean(city.isSmallPort);
+    ship.assignedStationId = isSmall ? '__small__' : '__public__';
     ship.inLigplaats = false;
     ship.activity = ship.activity === 'queued_load' ? 'loading' : 'unloading';
     ship.activityProgress = 0;
-    ship.activityDurationHours = computeStationWorkHours(containers, PUBLIC_PORT_CRANES);
+    ship.activityDurationHours = computeStationWorkHours(
+      containers,
+      isSmall ? SMALL_PORT_CRANES : PUBLIC_PORT_CRANES,
+      isSmall
+    );
     return true;
   }
   if (!canPortHandleShip(builtPort, ship.classId)) return false;
@@ -1583,6 +1590,12 @@ export function localGameAction(
   if (url === '/api/game/port/build') {
     const city = getPortById(typeof body.portId === 'string' ? body.portId : '');
     if (!city) return fail(400, 'Ongeldige stad gekozen.');
+    if (city.isSmallPort) {
+      return fail(
+        400,
+        'Kleine havens hebben vast 1 kraan en kunnen niet worden uitgebouwd tot stadshaven.'
+      );
+    }
     const chosenTier: PortTier =
       body.tier === 'medium' || body.tier === 'large' ? body.tier : 'small';
     if (company.ports[city.id]) return fail(400, `U heeft al een haven in ${city.name}.`);
@@ -1626,9 +1639,9 @@ export function localGameAction(
     if (company.customPorts.length >= 24) {
       return fail(400, 'Maximaal 24 eigen kusthavens bereikt.');
     }
-    const tooClose = getAllPorts(company.customPorts).find(
-      (p) => haversineNm(numLon, numLat, p.lon, p.lat) < 35
-    );
+    const tooClose = getAllPorts(company.customPorts)
+      .filter((p) => !p.isSmallPort)
+      .find((p) => haversineNm(numLon, numLat, p.lon, p.lat) < 35);
     if (tooClose) {
       return fail(400, `Deze locatie ligt te dicht bij ${tooClose.name} (minimaal 35 nm afstand).`);
     }
@@ -1938,6 +1951,34 @@ export function localGameAction(
     return ok();
   }
 
+  if (url === '/api/game/port/fuel/upgrade') {
+    const city = getPortById(
+      typeof body.portId === 'string' ? body.portId : '',
+      company.customPorts
+    );
+    const built = city ? company.ports[city.id] : undefined;
+    if (!city || !built) return fail(404, 'Eigen haven niet gevonden.');
+    if (city.isSmallPort) return fail(400, 'Op kleine havens is geen tankstation mogelijk.');
+    if (built.hasFuelStation) return fail(400, `${city.name} heeft al een eigen tankstation.`);
+    if (company.balance < PORT_FUEL_STATION_UPGRADE_COST) {
+      return fail(
+        400,
+        `Onvoldoende saldo (€${PORT_FUEL_STATION_UPGRADE_COST.toLocaleString('nl-NL')} nodig voor de tankstation-upgrade).`
+      );
+    }
+    company.balance = Math.max(
+      0,
+      Number((company.balance - PORT_FUEL_STATION_UPGRADE_COST).toFixed(2))
+    );
+    built.hasFuelStation = true;
+    appendLog(
+      company,
+      'purchase',
+      `Tankstation-upgrade gebouwd in eigen haven ${city.name} (-€${PORT_FUEL_STATION_UPGRADE_COST.toLocaleString('nl-NL')}). Schepen tanken hier nu voor €${OWNED_REFUEL_PRICE_PER_LITER.toFixed(2)}/L!`
+    );
+    return ok();
+  }
+
   if (url === '/api/game/port/staff/hire') {
     const city = getPortById(
       typeof body.portId === 'string' ? body.portId : '',
@@ -2169,16 +2210,22 @@ export function localGameAction(
     const portHere = getPortById(ship.currentPortId, company.customPorts);
     const rigHere = getOilRigById(ship.currentPortId, company.customRigs);
     const fuelHere = getFuelStationById(ship.currentPortId, company.customFuelStations);
-    const isOwnedPort = Boolean(company.ports[ship.currentPortId]);
+    const builtHere = company.ports[ship.currentPortId];
+    const hasOwnFuelStation = Boolean(builtHere?.hasFuelStation);
+    if (portHere?.isSmallPort && !hasOwnFuelStation) {
+      return fail(400, 'Tanken is niet mogelijk bij deze kleine haven (geen tankstation).');
+    }
     const canRefuelHere =
-      isOwnedPort || Boolean(rigHere) || Boolean(fuelHere) || Boolean(portHere?.hasFuel);
+      hasOwnFuelStation || Boolean(rigHere) || Boolean(fuelHere) || Boolean(portHere?.hasFuel);
     if (!canRefuelHere) {
       return fail(
         400,
-        'Deze haven heeft geen tankstation (alleen goederenruil). Tank in Rotterdam, New York, Kaapstad, Singapore, bij een boorplatform, fuel station of uw eigen haven.'
+        builtHere
+          ? `Deze eigen haven heeft nog geen tankstation-upgrade (€${PORT_FUEL_STATION_UPGRADE_COST.toLocaleString('nl-NL')}). Koop die in Havenbeheer om goedkoop (€${OWNED_REFUEL_PRICE_PER_LITER.toFixed(2)}/L) te tanken.`
+          : 'Deze haven heeft geen tankstation (alleen goederenruil). Tank in Rotterdam, New York, Kaapstad, Singapore, bij een boorplatform, fuel station of uw eigen haven mét tankstation-upgrade.'
       );
     }
-    const isDiscounted = isOwnedPort || Boolean(rigHere?.isCustom) || Boolean(fuelHere?.isCustom);
+    const isDiscounted = hasOwnFuelStation || Boolean(rigHere?.isCustom) || Boolean(fuelHere?.isCustom);
     const pricePerLiter = isDiscounted ? OWNED_REFUEL_PRICE_PER_LITER : MAP_REFUEL_PRICE_PER_LITER;
     const cost = Number((spaceLeft * pricePerLiter).toFixed(2));
     if (company.balance < cost) return fail(400, `Onvoldoende saldo (€${cost.toFixed(2)} nodig).`);

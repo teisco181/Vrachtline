@@ -54,12 +54,14 @@ import {
   OilRig,
   OWNED_REFUEL_PRICE_PER_LITER,
   PlayerShip,
+  PORT_FUEL_STATION_UPGRADE_COST,
   PORT_TIER_SPECS,
   PortCity,
   PortMarket,
   PUBLIC_PORT_CRANES,
   RigFoodTrackerEntry,
   SHIP_CLASSES,
+  SMALL_PORT_CRANES,
   shipClassToSize,
   STANDPLAATS_SPECS,
 } from '../shared/maritime';
@@ -279,7 +281,13 @@ export function RoutePlannerPanel({
       : undefined;
     const builtHere = loc?.kind === 'port' ? builtPorts[loc.id] : undefined;
     const assignedStation = builtHere?.stations?.find((st) => st.id === ship.assignedStationId);
-    const activeCranes = loc?.rig ? 6 : builtHere ? assignedStation?.cranes || 1 : PUBLIC_PORT_CRANES;
+    const activeCranes = loc?.rig
+      ? 6
+      : builtHere
+        ? assignedStation?.cranes || 1
+        : loc?.port?.isSmallPort
+          ? SMALL_PORT_CRANES
+          : PUBLIC_PORT_CRANES;
     const pct = Math.round(ship.activityProgress * 100);
     const isQueued = ship.activity === 'queued_load' || ship.activity === 'queued_unload';
     const isLoad = ship.activity === 'queued_load' || ship.activity === 'loading';
@@ -298,7 +306,9 @@ export function RoutePlannerPanel({
               {spec.name} ·{' '}
               {loc?.rig
                 ? `Boorplatform ${loc.name}`
-                : `${builtHere ? 'Eigen haven' : 'Stadshaven'} ${loc?.name || ''}`}
+                : loc?.port?.isSmallPort
+                  ? `Kleine haven ${loc.name}`
+                  : `${builtHere ? 'Eigen haven' : 'Stadshaven'} ${loc?.name || ''}`}
             </div>
           </div>
           <span className="px-2.5 py-1 rounded-xl bg-amber-400/20 text-xs font-mono text-amber-700 dark:text-amber-300 font-bold tabular-nums">
@@ -474,13 +484,15 @@ export function RoutePlannerPanel({
 
   // Docked idle at port, oil rig, or fuel station
   const currentBuilt = originLoc.kind === 'port' ? builtPorts[originLoc.id] : undefined;
+  const hasOwnFuelStation = Boolean(currentBuilt?.hasFuelStation);
   const canRefuelHere =
-    Boolean(currentBuilt) ||
-    Boolean(originLoc.rig) ||
-    Boolean(originLoc.fuelStation) ||
-    Boolean(originLoc.port?.hasFuel);
+    !originLoc.port?.isSmallPort &&
+    (hasOwnFuelStation ||
+      Boolean(originLoc.rig) ||
+      Boolean(originLoc.fuelStation) ||
+      Boolean(originLoc.port?.hasFuel));
   const isOwnerDiscountHere =
-    Boolean(currentBuilt) ||
+    hasOwnFuelStation ||
     Boolean(originLoc.rig?.isCustom) ||
     Boolean(originLoc.fuelStation?.isCustom);
   const currentFuelPrice = isOwnerDiscountHere
@@ -746,7 +758,11 @@ export function RoutePlannerPanel({
             )
           ) : (
             <div className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/70 text-[11px] text-slate-600 dark:text-slate-300">
-              Alleen goederenruil — tank in Rotterdam, New York, Kaapstad, Singapore, een boorplatform of een fuel station.
+              {originLoc.port?.isSmallPort
+                ? 'Kleine haven: maar 1 kraan, langere wachttijd, lage opbrengst en tanken is hier niet mogelijk.'
+                : currentBuilt
+                  ? `Deze eigen haven heeft nog geen tankstation-upgrade (${formatEur(PORT_FUEL_STATION_UPGRADE_COST)}). Koop die in Havenbeheer om hier goedkoop (${formatEurDecimal(OWNED_REFUEL_PRICE_PER_LITER)}/L) te tanken.`
+                  : 'Alleen goederenruil — tank in Rotterdam, New York, Kaapstad, Singapore, een boorplatform, fuel station of een eigen haven mét tankstation-upgrade.'}
             </div>
           )}
         </div>
@@ -801,32 +817,59 @@ export function RoutePlannerPanel({
           {otherPorts.length === 0 && otherRigs.length === 0 && otherFuels.length === 0 && (
             <option value="">Nog geen andere bestemmingen gebouwd</option>
           )}
-          {otherPorts.length > 0 && (
-            <optgroup label="Kusthavens">
-              {otherPorts.map((p) => {
-                const pPlan = computeVoyagePlan(
-                  originLoc.id,
-                  p.id,
-                  ship,
-                  [],
-                  customPorts,
-                  customRigs,
-                  customFuelStations
-                );
-                const bp = builtPorts[p.id];
-                const statusText = !bp
-                  ? p.hasFuel
-                    ? 'Handelshaven · Tanken'
-                    : 'Handelshaven'
-                  : !canPortHandleShip(bp, ship.classId)
-                    ? `Eigen ${PORT_TIER_SPECS[bp.tier].label} (te klein/ondiep)`
-                    : `Eigen ${PORT_TIER_SPECS[bp.tier].label}`;
-                return (
-                  <option key={p.id} value={p.id}>
-                    {p.name} — {formatDurationHours(pPlan.durationHours)} · {statusText}
-                  </option>
-                );
-              })}
+          {otherPorts.some((p) => !p.isSmallPort) && (
+            <optgroup label="Stadshavens & Eigen havens">
+              {otherPorts
+                .filter((p) => !p.isSmallPort)
+                .map((p) => {
+                  const pPlan = computeVoyagePlan(
+                    originLoc.id,
+                    p.id,
+                    ship,
+                    [],
+                    customPorts,
+                    customRigs,
+                    customFuelStations
+                  );
+                  const bp = builtPorts[p.id];
+                  const statusText = !bp
+                    ? p.hasFuel
+                      ? 'Handelshaven · Tanken'
+                      : 'Handelshaven'
+                    : !canPortHandleShip(bp, ship.classId)
+                      ? `Eigen ${PORT_TIER_SPECS[bp.tier].label} (te klein/ondiep)`
+                      : bp.hasFuelStation
+                        ? `Eigen ${PORT_TIER_SPECS[bp.tier].label} · Tanken`
+                        : `Eigen ${PORT_TIER_SPECS[bp.tier].label}`;
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {formatDurationHours(pPlan.durationHours)} · {statusText}
+                    </option>
+                  );
+                })}
+            </optgroup>
+          )}
+
+          {otherPorts.some((p) => p.isSmallPort) && (
+            <optgroup label="Kleine havens (1 kraan · geen tankstation)">
+              {otherPorts
+                .filter((p) => p.isSmallPort)
+                .map((p) => {
+                  const pPlan = computeVoyagePlan(
+                    originLoc.id,
+                    p.id,
+                    ship,
+                    [],
+                    customPorts,
+                    customRigs,
+                    customFuelStations
+                  );
+                  return (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {formatDurationHours(pPlan.durationHours)} · Kleine haven (1 kraan)
+                    </option>
+                  );
+                })}
             </optgroup>
           )}
 

@@ -136,7 +136,14 @@ export function DailyMarketModal({
   const hoursUntilNextDay = getHoursUntilNextGameDay(simElapsedHours);
 
   const marketPorts = useMemo(
-    () => allPorts.map((p) => ({ id: p.id, name: p.name, lon: p.lon, lat: p.lat })),
+    () =>
+      allPorts.map((p) => ({
+        id: p.id,
+        name: p.name,
+        lon: p.lon,
+        lat: p.lat,
+        isSmallPort: Boolean(p.isSmallPort),
+      })),
     [allPorts]
   );
 

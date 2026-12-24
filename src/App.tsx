@@ -594,6 +594,10 @@ export default function App() {
     await apiPost('/api/game/port/depth/upgrade', { portId });
   };
 
+  const handleUpgradePortFuel = async (portId: string) => {
+    await apiPost('/api/game/port/fuel/upgrade', { portId });
+  };
+
   const handleHirePortStaff = async (portId: string) => {
     await apiPost('/api/game/port/staff/hire', { portId });
   };
@@ -1615,6 +1619,7 @@ export default function App() {
           onUpgradeStation={handleUpgradeStation}
           onBuyStationCrane={handleBuyStationCrane}
           onUpgradePortDepth={handleUpgradePortDepth}
+          onUpgradePortFuel={handleUpgradePortFuel}
           onHirePortStaff={handleHirePortStaff}
           onBuyStandplaats={handleBuyStandplaats}
           onMoveShipToLigplaats={handleMoveToLigplaats}

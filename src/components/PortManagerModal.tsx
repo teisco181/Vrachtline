@@ -3,6 +3,7 @@ import {
   Anchor,
   ArrowUpCircle,
   Building2,
+  Fuel,
   Plus,
   Ship,
   Users,
@@ -16,6 +17,7 @@ import {
   computePortOccupancy,
   DEPTH_SPECS,
   formatEur,
+  formatEurDecimal,
   getAllPorts,
   getCraneBuyCost,
   getPortBuildCost,
@@ -28,7 +30,10 @@ import {
   getTotalUsedLigplaatsen,
   hasFreeLigplaatsAtPort,
   isShipParkedInStation,
+  MAP_REFUEL_PRICE_PER_LITER,
+  OWNED_REFUEL_PRICE_PER_LITER,
   PlayerShip,
+  PORT_FUEL_STATION_UPGRADE_COST,
   PORT_TIER_SPECS,
   PortCity,
   PortTier,
@@ -58,6 +63,7 @@ interface PortManagerModalProps {
   onUpgradeStation: (portId: string, stationId: string) => Promise<void>;
   onBuyStationCrane: (portId: string, stationId: string) => Promise<void>;
   onUpgradePortDepth: (portId: string) => Promise<void>;
+  onUpgradePortFuel: (portId: string) => Promise<void>;
   onHirePortStaff: (portId: string) => Promise<void>;
   onBuyStandplaats: (portId: string, size: ShipSizeCategory) => Promise<void>;
   onMoveShipToLigplaats: (shipId: string) => Promise<void>;
@@ -78,6 +84,7 @@ export function PortManagerModal({
   onUpgradeStation,
   onBuyStationCrane,
   onUpgradePortDepth,
+  onUpgradePortFuel,
   onHirePortStaff,
   onBuyStandplaats,
   onMoveShipToLigplaats,
@@ -91,7 +98,7 @@ export function PortManagerModal({
       ? initialPortId
       : Object.keys(builtPorts)[0] || allPorts[0]?.id || ''
   );
-  const [filter, setFilter] = useState<'all' | 'built' | 'unbuilt'>('all');
+  const [filter, setFilter] = useState<'all' | 'built' | 'unbuilt' | 'small'>('all');
   const [busy, setBusy] = useState(false);
 
   const selectedCity = allPorts.find((p) => p.id === selectedPortId) || allPorts[0] || null;
@@ -100,12 +107,15 @@ export function PortManagerModal({
   const totalLpCap = getTotalCompanyLigplaatsen(builtPorts);
   const totalLpUsed = getTotalUsedLigplaatsen(builtPorts, ships);
   const builtPortsList = allPorts.filter((p) => Boolean(builtPorts[p.id]));
+  const cityPortsCount = allPorts.filter((p) => !p.isSmallPort).length;
+  const smallPortsCount = allPorts.filter((p) => p.isSmallPort).length;
 
   const filteredPorts = allPorts.filter((p) => {
     const isBuilt = Boolean(builtPorts[p.id]);
     if (filter === 'built') return isBuilt;
-    if (filter === 'unbuilt') return !isBuilt;
-    return true;
+    if (filter === 'small') return Boolean(p.isSmallPort);
+    if (filter === 'unbuilt') return !isBuilt && !p.isSmallPort;
+    return !p.isSmallPort;
   });
 
   const handleAction = async (fn: () => Promise<void>) => {
@@ -226,19 +236,20 @@ export function PortManagerModal({
           <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
             {/* Left city list */}
             <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col min-h-0 max-h-64 lg:max-h-none bg-slate-50 dark:bg-[#0b1622]">
-              <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 bg-slate-100 dark:bg-[#09131d]">
+              <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 flex-wrap bg-slate-100 dark:bg-[#09131d]">
                 {(
                   [
-                    { id: 'all', label: `Alle (${allPorts.length})` },
+                    { id: 'all', label: `Steden (${cityPortsCount})` },
                     { id: 'built', label: `Eigen (${builtCount})` },
-                    { id: 'unbuilt', label: `Stadshaven (${allPorts.length - builtCount})` },
+                    { id: 'unbuilt', label: `Open (${Math.max(0, cityPortsCount - builtCount)})` },
+                    { id: 'small', label: `Klein (${smallPortsCount})` },
                   ] as const
                 ).map((f) => (
                   <button
                     key={f.id}
                     type="button"
                     onClick={() => setFilter(f.id)}
-                    className={`flex-1 py-1.5 px-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    className={`flex-1 py-1.5 px-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                       filter === f.id
                         ? 'bg-amber-500 text-slate-950'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -270,7 +281,12 @@ export function PortManagerModal({
                         <div className="text-xs font-semibold text-slate-900 dark:text-white">
                           {city.name}{' '}
                           <span className="text-slate-500 dark:text-slate-400 font-normal">
-                            · {city.isCustom ? 'Eigen Kusthaven' : city.country}
+                            ·{' '}
+                            {city.isCustom
+                              ? 'Eigen Kusthaven'
+                              : city.isSmallPort
+                                ? 'Kleine haven'
+                                : city.country}
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
@@ -305,7 +321,12 @@ export function PortManagerModal({
                 <div className="flex items-start justify-between gap-4">
                   <div>
                     <h3 className="text-xl font-bold text-slate-900 dark:text-white">
-                      {selectedCity.name}, {selectedCity.country}
+                      {selectedCity.name}
+                      {selectedCity.isSmallPort
+                        ? ' (Kleine haven)'
+                        : selectedCity.country
+                          ? `, ${selectedCity.country}`
+                          : ''}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                       {selectedCity.description}
@@ -320,7 +341,19 @@ export function PortManagerModal({
                 </div>
               </div>
 
-              {!built ? (
+              {selectedCity.isSmallPort ? (
+                <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border-2 border-amber-200 dark:border-amber-700/60 text-xs text-slate-700 dark:text-slate-200 leading-relaxed space-y-2">
+                  <div className="font-bold text-amber-800 dark:text-amber-300">
+                    Kleine early-game aanlegplaats
+                  </div>
+                  <ul className="list-disc list-inside space-y-1">
+                    <li>Maximaal <strong>1 kraan</strong> en langere wachttijd bij laden/lossen.</li>
+                    <li>Beperkte containervoorraad (4–18) en lage winstmarges — ideaal voor starters.</li>
+                    <li><strong>Tanken is niet mogelijk</strong> op deze kleine haven.</li>
+                    <li>Kan niet worden uitgebouwd tot stadshaven of eigen terminal.</li>
+                  </ul>
+                </div>
+              ) : !built ? (
                 /* Unbuilt City: Already accessible as Public Stadshaven, or build own cheaper port */
                 <div className="space-y-3">
                   <div className="p-3.5 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-700/50 text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
@@ -500,6 +533,35 @@ export function PortManagerModal({
                       </div>
                     );
                   })()}
+
+                  {/* Expensive Own-Port Tankstation Upgrade */}
+                  <div className="p-4 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border-2 border-sky-200 dark:border-sky-700/60 flex flex-wrap items-center justify-between gap-4">
+                    <div className="space-y-1 max-w-md">
+                      <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                        <Fuel className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                        <span>Eigen Tankstation-upgrade</span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {built.hasFuelStation
+                          ? `Actief! Schepen tanken hier voor ${formatEurDecimal(OWNED_REFUEL_PRICE_PER_LITER)}/L in plaats van ${formatEurDecimal(MAP_REFUEL_PRICE_PER_LITER)}/L (80% korting).`
+                          : `Dure eenmalige upgrade om in ${selectedCity.name} zelf goedkoop te tanken (${formatEurDecimal(OWNED_REFUEL_PRICE_PER_LITER)}/L i.p.v. ${formatEurDecimal(MAP_REFUEL_PRICE_PER_LITER)}/L).`}
+                      </p>
+                    </div>
+                    {built.hasFuelStation ? (
+                      <span className="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-xs font-bold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                        Actief · {formatEurDecimal(OWNED_REFUEL_PRICE_PER_LITER)}/L
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={balance < PORT_FUEL_STATION_UPGRADE_COST || busy}
+                        onClick={() => handleAction(() => onUpgradePortFuel(selectedCity.id))}
+                        className="px-4 py-2.5 bg-sky-500 hover:bg-sky-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 font-semibold text-xs rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Upgrade bouwen · {formatEur(PORT_FUEL_STATION_UPGRADE_COST)}
+                      </button>
+                    )}
+                  </div>
 
                   {/* Per-port Ligplaatsen card */}
                   <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border-2 border-amber-200 dark:border-amber-700/60 space-y-3">

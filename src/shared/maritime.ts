@@ -41,6 +41,7 @@ export interface PortCity {
   description: string;
   isCustom?: boolean;
   hasFuel?: boolean;
+  isSmallPort?: boolean;
 }
 
 export interface SeaWaypoint {
@@ -208,6 +209,7 @@ export interface BuiltPort {
   staffCount: number; // aantal personeelsleden in deze haven
   stations: PortStation[];
   ligplaatsen?: StandplaatsenPool; // ligplaatsen gekoppeld per haven
+  hasFuelStation?: boolean; // dure tankstation-upgrade voor goedkoop tanken (€0,13/L)
   builtAtMs: number;
 }
 
@@ -750,6 +752,10 @@ export const OWN_LOAD_FEE_PER_CONTAINER = 12;
 export const PUBLIC_UNLOAD_FEE_PER_CONTAINER = 55;
 export const OWN_UNLOAD_FEE_PER_CONTAINER = 12;
 export const PUBLIC_PORT_CRANES = 2;
+export const SMALL_PORT_CRANES = 1;
+export const SMALL_PORT_WORK_TIME_MULTIPLIER = 2.5;
+export const SMALL_PORT_BASE_WAIT_MINUTES = 3;
+export const PORT_FUEL_STATION_UPGRADE_COST = 240000; // Dure upgrade voor eigen haven -> €0,13/L
 
 export function computePortCargoFees(
   portId: string,
@@ -833,9 +839,20 @@ export function canStationServeSize(stationLevel: PortTier, shipSize: ShipSizeCa
   return stationLevel === 'large';
 }
 
-export function computeStationWorkHours(containers: number, cranes: number): number {
+export function computeStationWorkHours(
+  containers: number,
+  cranes: number,
+  isSmallPort = false
+): number {
   const safeContainers = Math.max(1, Math.ceil(containers));
-  const safeCranes = Math.max(1, Math.floor(cranes));
+  const safeCranes = isSmallPort ? SMALL_PORT_CRANES : Math.max(1, Math.floor(cranes));
+  if (isSmallPort) {
+    // Kleine haven: maar 1 kraan + extra wachttijd + trager laden/lossen
+    const minutes =
+      SMALL_PORT_BASE_WAIT_MINUTES +
+      Math.ceil(safeContainers * SMALL_PORT_WORK_TIME_MULTIPLIER);
+    return minutes / 60;
+  }
   // 1 container duurt 1 minuut per kraan -> ceil(containers / kranen) minuten
   const minutes = Math.max(1, Math.ceil(safeContainers / safeCranes));
   return minutes / 60;
@@ -854,6 +871,7 @@ export function createBuiltPort(portId: string, tier: PortTier): BuiltPort {
         { id: `${portId}-st-2`, level: 'small', cranes: 1 },
       ],
       ligplaatsen: { small: 1, medium: 0, large: 0 },
+      hasFuelStation: false,
       builtAtMs: now,
     };
   }
@@ -868,6 +886,7 @@ export function createBuiltPort(portId: string, tier: PortTier): BuiltPort {
         { id: `${portId}-st-2`, level: 'medium', cranes: 2 },
       ],
       ligplaatsen: { small: 1, medium: 1, large: 0 },
+      hasFuelStation: false,
       builtAtMs: now,
     };
   }
@@ -883,6 +902,7 @@ export function createBuiltPort(portId: string, tier: PortTier): BuiltPort {
       { id: `${portId}-st-4`, level: 'medium', cranes: 2 },
     ],
     ligplaatsen: { small: 1, medium: 1, large: 1 },
+    hasFuelStation: false,
     builtAtMs: now,
   };
 }
@@ -1267,6 +1287,82 @@ export const PORTS: PortCity[] = [
     hasFuel: false,
     description: 'Belangrijkste Australische zeehaven in Oceanië (alleen goederenruil).',
   },
+
+  // 50 Kleine early-game havens (1 kraan, langere wachttijd, lage winst, geen tankstation, max ~15 min varen)
+  ...[
+    // Noordzee / Europa (10)
+    { id: 'sm_ijmuiden', name: 'IJmuiden', region: 'Noordzee', lon: 4.52, lat: 52.47, fee: 260 },
+    { id: 'sm_scheveningen', name: 'Scheveningen', region: 'Noordzee', lon: 4.22, lat: 52.12, fee: 240 },
+    { id: 'sm_hellevoet', name: 'Hellevoet', region: 'Noordzee', lon: 3.72, lat: 51.74, fee: 240 },
+    { id: 'sm_helgoland', name: 'Helgoland', region: 'Noordzee', lon: 7.89, lat: 54.18, fee: 250 },
+    { id: 'sm_bremerhaven', name: 'Bremerhaven', region: 'Noordzee', lon: 8.42, lat: 53.62, fee: 260 },
+    { id: 'sm_dover', name: 'Dover', region: 'Noordzee', lon: 1.36, lat: 51.11, fee: 270 },
+    { id: 'sm_ramsgate', name: 'Ramsgate', region: 'Noordzee', lon: 1.44, lat: 51.34, fee: 250 },
+    { id: 'sm_fos', name: 'Fos', region: 'Middellandse Zee', lon: 4.88, lat: 43.38, fee: 250 },
+    { id: 'sm_toulon', name: 'Toulon', region: 'Middellandse Zee', lon: 5.93, lat: 43.09, fee: 260 },
+    { id: 'sm_laciotat', name: 'La Ciotat', region: 'Middellandse Zee', lon: 5.62, lat: 43.16, fee: 240 },
+    // Middellandse Zee vervolg (5)
+    { id: 'sm_sitges', name: 'Sitges', region: 'Middellandse Zee', lon: 1.82, lat: 41.22, fee: 240 },
+    { id: 'sm_blanes', name: 'Blanes', region: 'Middellandse Zee', lon: 2.82, lat: 41.66, fee: 250 },
+    { id: 'sm_savona', name: 'Savona', region: 'Middellandse Zee', lon: 8.49, lat: 44.29, fee: 260 },
+    { id: 'sm_sestri', name: 'Sestri', region: 'Middellandse Zee', lon: 9.39, lat: 44.26, fee: 250 },
+    { id: 'sm_portofino', name: 'Portofino', region: 'Middellandse Zee', lon: 9.24, lat: 44.26, fee: 240 },
+    // Noord-Amerika & Golf van Mexico (10)
+    { id: 'sm_sandyhook', name: 'Sandy Hook', region: 'Noord-Amerika', lon: -73.98, lat: 40.46, fee: 280 },
+    { id: 'sm_rockaway', name: 'Rockaway', region: 'Noord-Amerika', lon: -73.72, lat: 40.5, fee: 260 },
+    { id: 'sm_freeport', name: 'Freeport', region: 'Golf van Mexico', lon: -95.28, lat: 28.91, fee: 270 },
+    { id: 'sm_sabine', name: 'Sabine', region: 'Golf van Mexico', lon: -93.83, lat: 29.69, fee: 260 },
+    { id: 'sm_bolivar', name: 'Bolivar', region: 'Golf van Mexico', lon: -94.45, lat: 29.42, fee: 250 },
+    { id: 'sm_newport', name: 'Newport', region: 'Noord-Amerika', lon: -117.9, lat: 33.59, fee: 270 },
+    { id: 'sm_malibu', name: 'Malibu', region: 'Noord-Amerika', lon: -118.78, lat: 33.99, fee: 260 },
+    { id: 'sm_nanaimo', name: 'Nanaimo', region: 'Noord-Amerika', lon: -123.89, lat: 49.17, fee: 260 },
+    { id: 'sm_bowen', name: 'Bowen', region: 'Noord-Amerika', lon: -123.42, lat: 49.35, fee: 250 },
+    { id: 'sm_taboga', name: 'Taboga', region: 'Midden-Amerika', lon: -79.56, lat: 8.79, fee: 260 },
+    // Midden- & Zuid-Amerika (5)
+    { id: 'sm_contadora', name: 'Contadora', region: 'Midden-Amerika', lon: -79.03, lat: 8.63, fee: 250 },
+    { id: 'sm_itanhaem', name: 'Itanhaém', region: 'Zuid-Amerika', lon: -46.79, lat: -24.21, fee: 240 },
+    { id: 'sm_bertioga', name: 'Bertioga', region: 'Zuid-Amerika', lon: -46.08, lat: -23.88, fee: 240 },
+    { id: 'sm_colonia', name: 'Colonia', region: 'Zuid-Amerika', lon: -57.85, lat: -34.48, fee: 240 },
+    { id: 'sm_laplata', name: 'La Plata', region: 'Zuid-Amerika', lon: -57.86, lat: -34.81, fee: 250 },
+    // Afrika (6)
+    { id: 'sm_falsebay', name: 'False Bay', region: 'Zuid-Afrika', lon: 18.49, lat: -34.22, fee: 250 },
+    { id: 'sm_yzerfontein', name: 'Yzerfontein', region: 'Zuid-Afrika', lon: 18.14, lat: -33.36, fee: 240 },
+    { id: 'sm_lekki', name: 'Lekki', region: 'West-Afrika', lon: 4.02, lat: 6.38, fee: 240, pirate: true },
+    { id: 'sm_badagry', name: 'Badagry', region: 'West-Afrika', lon: 2.88, lat: 6.35, fee: 240, pirate: true },
+    { id: 'sm_aboukir', name: 'Aboukir', region: 'Noord-Afrika', lon: 30.08, lat: 31.34, fee: 250 },
+    { id: 'sm_elalamein', name: 'El Alamein', region: 'Noord-Afrika', lon: 28.98, lat: 30.92, fee: 240 },
+    // Midden-Oosten & Zuid-Azië (6)
+    { id: 'sm_jebelali', name: 'Jebel Ali', region: 'Perzische Golf', lon: 55.02, lat: 25.02, fee: 270, pirate: true },
+    { id: 'sm_ajman', name: 'Ajman', region: 'Perzische Golf', lon: 55.43, lat: 25.44, fee: 260, pirate: true },
+    { id: 'sm_alibag', name: 'Alibag', region: 'Zuid-Azië', lon: 72.83, lat: 18.63, fee: 240 },
+    { id: 'sm_uran', name: 'Uran', region: 'Zuid-Azië', lon: 72.8, lat: 19.22, fee: 240 },
+    { id: 'sm_thuwal', name: 'Thuwal', region: 'Rode Zee', lon: 38.9, lat: 22.1, fee: 250, pirate: true },
+    { id: 'sm_rabigh', name: 'Rabigh', region: 'Rode Zee', lon: 38.75, lat: 21.15, fee: 250, pirate: true },
+    // Zuidoost-Azië, Oost-Azië & Oceanië (8)
+    { id: 'sm_batam', name: 'Batam', region: 'Zuidoost-Azië', lon: 103.98, lat: 1.15, fee: 260, pirate: true },
+    { id: 'sm_tekong', name: 'Tekong', region: 'Zuidoost-Azië', lon: 104.06, lat: 1.4, fee: 250, pirate: true },
+    { id: 'sm_chongming', name: 'Chongming', region: 'Oost-Azië', lon: 122.05, lat: 31.32, fee: 260 },
+    { id: 'sm_shengsi', name: 'Shengsi', region: 'Oost-Azië', lon: 122.35, lat: 30.82, fee: 250 },
+    { id: 'sm_macau', name: 'Macau', region: 'Oost-Azië', lon: 113.56, lat: 22.14, fee: 260 },
+    { id: 'sm_lantau', name: 'Lantau', region: 'Oost-Azië', lon: 113.91, lat: 22.21, fee: 250 },
+    { id: 'sm_kisarazu', name: 'Kisarazu', region: 'Oost-Azië', lon: 139.88, lat: 35.38, fee: 260 },
+    { id: 'sm_wollongong', name: 'Wollongong', region: 'Oceanië', lon: 150.92, lat: -34.43, fee: 250 },
+  ].map(
+    (s): PortCity => ({
+      id: s.id,
+      name: s.name,
+      country: '',
+      region: s.region,
+      lon: s.lon,
+      lat: s.lat,
+      baseFuelPrice: 520,
+      portFee: s.fee,
+      pirateRiskZone: Boolean(s.pirate),
+      hasFuel: false,
+      isSmallPort: true,
+      description: 'Kleine haven (1 kraan, langere wachttijd, lage opbrengst, geen tankstation).',
+    })
+  ),
 ];
 
 // Sea-lane waypoints for realistic ocean routing (never crosses land)
@@ -1884,8 +1980,22 @@ export function generateCargoOffers(
 ): CargoOffer[] {
   if (originPortId === destinationPortId || distanceNm <= 0) return [];
   const dayKey = customDayKey || getGameDayKey(1);
-  const originRef = { id: originPortId, name: originPortId, lon: 0, lat: 0 };
-  const destRef = { id: destinationPortId, name: destinationPortId, lon: 0, lat: 0 };
+  const originPort = getPortById(originPortId);
+  const destPort = getPortById(destinationPortId);
+  const originRef = {
+    id: originPortId,
+    name: originPort?.name || originPortId,
+    lon: originPort?.lon || 0,
+    lat: originPort?.lat || 0,
+    isSmallPort: Boolean(originPort?.isSmallPort),
+  };
+  const destRef = {
+    id: destinationPortId,
+    name: destPort?.name || destinationPortId,
+    lon: destPort?.lon || 0,
+    lat: destPort?.lat || 0,
+    isSmallPort: Boolean(destPort?.isSmallPort),
+  };
 
   const offers: CargoOffer[] = TRADE_GOODS.map((good) => {
     const originQ = getPortGoodQuote(originRef, good.id, dayKey);

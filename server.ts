@@ -81,6 +81,7 @@ import {
   type PartySummary,
   PLAYER_COLORS,
   type PlayerShip,
+  PORT_FUEL_STATION_UPGRADE_COST,
   PORT_TIER_SPECS,
   type PortCity,
   type PortMarket,
@@ -89,6 +90,7 @@ import {
   type PortTier,
   PUBLIC_PORT_CRANES,
   SHIP_CLASSES,
+  SMALL_PORT_CRANES,
   SHIP_ZONES,
   type ShipClassId,
   shipClassToSize,
@@ -1182,15 +1184,20 @@ function tryAllocateBerthForShip(company: CompanyState, ship: PlayerShip): boole
 
   const builtPort = company.ports[ship.currentPortId];
   if (!builtPort) {
-    // Publieke stadshaven: elke wereldstad heeft altijd openbare laad-/loskade (2 gedeelde kranen)
+    // Publieke stadshaven (2 kranen) of kleine haven (1 kraan + langere wachttijd)
     const city = getPortById(ship.currentPortId, company.customPorts);
     if (!city) return false;
     const containers = ship.pendingVoyage?.totalContainers || 1;
-    ship.assignedStationId = '__public__';
+    const isSmall = Boolean(city.isSmallPort);
+    ship.assignedStationId = isSmall ? '__small__' : '__public__';
     ship.inLigplaats = false;
     ship.activity = ship.activity === 'queued_load' ? 'loading' : 'unloading';
     ship.activityProgress = 0;
-    ship.activityDurationHours = computeStationWorkHours(containers, PUBLIC_PORT_CRANES);
+    ship.activityDurationHours = computeStationWorkHours(
+      containers,
+      isSmall ? SMALL_PORT_CRANES : PUBLIC_PORT_CRANES,
+      isSmall
+    );
     return true;
   }
   if (!canPortHandleShip(builtPort, ship.classId)) return false;
@@ -1845,6 +1852,12 @@ app.post('/api/game/port/build', requireAuth, (req: AuthedRequest, res: Response
     res.status(400).json({ error: 'Ongeldige stad gekozen.' });
     return;
   }
+  if (city.isSmallPort) {
+    res.status(400).json({
+      error: 'Kleine havens hebben vast 1 kraan en kunnen niet worden uitgebouwd tot stadshaven.',
+    });
+    return;
+  }
   const chosenTier: PortTier =
     tier === 'medium' || tier === 'large' ? tier : 'small';
 
@@ -1911,7 +1924,7 @@ app.post('/api/game/port/custom/build', requireAuth, (req: AuthedRequest, res: R
     return;
   }
 
-  const allExisting = getAllPorts(ctx.company.customPorts);
+  const allExisting = getAllPorts(ctx.company.customPorts).filter((p) => !p.isSmallPort);
   const tooClose = allExisting.find((p) => haversineNm(numLon, numLat, p.lon, p.lat) < 35);
   if (tooClose) {
     res.status(400).json({
@@ -2396,6 +2409,47 @@ app.post('/api/game/port/depth/upgrade', requireAuth, (req: AuthedRequest, res: 
   res.json({ company: ctx.company });
 });
 
+app.post('/api/game/port/fuel/upgrade', requireAuth, (req: AuthedRequest, res: Response) => {
+  const userId = req.userId!;
+  const { portId } = req.body || {};
+  const ctx = getActiveCompanyContext(userId);
+  const city = getPortById(typeof portId === 'string' ? portId : '', ctx.company.customPorts);
+  const built = city ? ctx.company.ports[city.id] : undefined;
+
+  if (!city || !built) {
+    res.status(404).json({ error: 'Eigen haven niet gevonden.' });
+    return;
+  }
+  if (city.isSmallPort) {
+    res.status(400).json({ error: 'Op kleine havens is geen tankstation mogelijk.' });
+    return;
+  }
+  if (built.hasFuelStation) {
+    res.status(400).json({ error: `${city.name} heeft al een eigen tankstation.` });
+    return;
+  }
+  if (ctx.company.balance < PORT_FUEL_STATION_UPGRADE_COST) {
+    res.status(400).json({
+      error: `Onvoldoende saldo (€${PORT_FUEL_STATION_UPGRADE_COST.toLocaleString('nl-NL')} nodig voor de tankstation-upgrade).`,
+    });
+    return;
+  }
+
+  ctx.company.balance = Math.max(
+    0,
+    Number((ctx.company.balance - PORT_FUEL_STATION_UPGRADE_COST).toFixed(2))
+  );
+  built.hasFuelStation = true;
+  appendLog(
+    ctx.company,
+    'purchase',
+    `Tankstation-upgrade gebouwd in eigen haven ${city.name} (-€${PORT_FUEL_STATION_UPGRADE_COST.toLocaleString('nl-NL')}). Schepen tanken hier nu voor €${OWNED_REFUEL_PRICE_PER_LITER.toFixed(2)}/L!`
+  );
+  scheduleSave();
+  if (ctx.party) broadcastParty(ctx.party.code);
+  res.json({ company: ctx.company });
+});
+
 app.post('/api/game/port/staff/hire', requireAuth, (req: AuthedRequest, res: Response) => {
   const userId = req.userId!;
   const { portId } = req.body || {};
@@ -2817,17 +2871,25 @@ app.post('/api/game/ship/refuel', requireAuth, (req: AuthedRequest, res: Respons
   const portHere = getPortById(portId, ctx.company.customPorts);
   const rigHere = getOilRigById(portId, ctx.company.customRigs);
   const fuelHere = getFuelStationById(portId, ctx.company.customFuelStations);
-  const isOwnedPort = Boolean(ctx.company.ports[portId]);
-  const canRefuelHere =
-    isOwnedPort || Boolean(rigHere) || Boolean(fuelHere) || Boolean(portHere?.hasFuel);
-  if (!canRefuelHere) {
+  const builtHere = ctx.company.ports[portId];
+  const hasOwnFuelStation = Boolean(builtHere?.hasFuelStation);
+  if (portHere?.isSmallPort && !hasOwnFuelStation) {
     res.status(400).json({
-      error:
-        'Deze haven heeft geen tankstation (alleen goederenruil). Tank in Rotterdam, New York, Kaapstad, Singapore, bij een boorplatform, fuel station of uw eigen haven.',
+      error: 'Tanken is niet mogelijk bij deze kleine haven (geen tankstation).',
     });
     return;
   }
-  const isDiscounted = isOwnedPort || Boolean(rigHere?.isCustom) || Boolean(fuelHere?.isCustom);
+  const canRefuelHere =
+    hasOwnFuelStation || Boolean(rigHere) || Boolean(fuelHere) || Boolean(portHere?.hasFuel);
+  if (!canRefuelHere) {
+    res.status(400).json({
+      error: builtHere
+        ? `Deze eigen haven heeft nog geen tankstation-upgrade (€${PORT_FUEL_STATION_UPGRADE_COST.toLocaleString('nl-NL')}). Koop die in Havenbeheer om goedkoop (€${OWNED_REFUEL_PRICE_PER_LITER.toFixed(2)}/L) te tanken.`
+        : 'Deze haven heeft geen tankstation (alleen goederenruil). Tank in Rotterdam, New York, Kaapstad, Singapore, bij een boorplatform, fuel station of uw eigen haven mét tankstation-upgrade.',
+    });
+    return;
+  }
+  const isDiscounted = hasOwnFuelStation || Boolean(rigHere?.isCustom) || Boolean(fuelHere?.isCustom);
   const pricePerLiter = isDiscounted ? OWNED_REFUEL_PRICE_PER_LITER : MAP_REFUEL_PRICE_PER_LITER;
   const cost = Number((requestedLiters * pricePerLiter).toFixed(2));
   if (ctx.company.balance < cost) {

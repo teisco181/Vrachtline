@@ -86,6 +86,7 @@ export interface MarketPortRef {
   name: string;
   lon: number;
   lat: number;
+  isSmallPort?: boolean;
 }
 
 export const OVERSUPPLY_COUNT_PER_PORT = 3;
@@ -95,6 +96,12 @@ export const HIGH_DEMAND_FACTOR = 1.4;
 export const NORMAL_FACTOR = 1.0;
 export const BUY_SPREAD_MULTIPLIER = 1.05;
 export const SELL_SPREAD_MULTIPLIER = 0.95;
+
+export const SMALL_PORT_OVERSUPPLY_FACTOR = 0.86;
+export const SMALL_PORT_HIGH_DEMAND_FACTOR = 1.14;
+export const SMALL_PORT_PRICE_SCALE = 0.9;
+export const SMALL_PORT_MIN_CONTAINERS = 4;
+export const SMALL_PORT_MAX_CONTAINERS = 18;
 
 export function getGameDayNumber(simElapsedHours: number = 0): number {
   const safeHours = Number.isFinite(simElapsedHours) ? Math.max(0, simElapsedHours) : 0;
@@ -237,7 +244,8 @@ function getPortDayAssignment(portId: string, dayKey: string): PortDayAssignment
 function computeRawPrices(
   good: TradeGoodSpec,
   portId: string,
-  dayKey: string
+  dayKey: string,
+  isSmallPort: boolean = false
 ): {
   factor: number;
   randomMultiplier: number;
@@ -255,16 +263,17 @@ function computeRawPrices(
   let factor = NORMAL_FACTOR;
   if (assignment.oversupplyIds.has(good.id)) {
     status = 'overschot';
-    factor = OVERSUPPLY_FACTOR;
+    factor = isSmallPort ? SMALL_PORT_OVERSUPPLY_FACTOR : OVERSUPPLY_FACTOR;
   } else if (assignment.highDemandIds.has(good.id)) {
     status = 'hoog_vraag';
-    factor = HIGH_DEMAND_FACTOR;
+    factor = isSmallPort ? SMALL_PORT_HIGH_DEMAND_FACTOR : HIGH_DEMAND_FACTOR;
   }
 
   const rng = mulberry32(hashString(`vrachtline-price:${dayKey}:${portId}:${good.id}`));
   // Willekeurig getal tussen 0,9 en 1,1
   const randomMultiplier = Number((0.9 + rng() * 0.2).toFixed(4));
-  const marketPrice = good.basePrice * factor * randomMultiplier;
+  const scale = isSmallPort ? SMALL_PORT_PRICE_SCALE : 1.0;
+  const marketPrice = good.basePrice * factor * randomMultiplier * scale;
   const buyPrice = Math.max(1, Math.round(marketPrice * BUY_SPREAD_MULTIPLIER));
   const sellPrice = Math.max(1, Math.round(marketPrice * SELL_SPREAD_MULTIPLIER));
 
@@ -281,10 +290,12 @@ function computeRawPrices(
     demand = Math.round(40 + rng() * 20);
   }
 
-  const availableContainers = Math.max(
-    10,
-    Math.min(160, Math.round(16 + supply * 1.3))
-  );
+  const availableContainers = isSmallPort
+    ? Math.max(
+        SMALL_PORT_MIN_CONTAINERS,
+        Math.min(SMALL_PORT_MAX_CONTAINERS, Math.round(4 + supply * 0.14))
+      )
+    : Math.max(10, Math.min(160, Math.round(16 + supply * 1.3)));
 
   return {
     factor,
@@ -306,10 +317,11 @@ export function getPortGoodQuote(
   dayKey: string = getGameDayKey(1)
 ): PortGoodQuote {
   const good = TRADE_GOODS.find((g) => g.id === goodId) ?? TRADE_GOODS[0];
-  const today = computeRawPrices(good, port.id, dayKey);
+  const isSmallPort = Boolean(port.isSmallPort);
+  const today = computeRawPrices(good, port.id, dayKey, isSmallPort);
   const prevKey = getPreviousMarketDayKey(dayKey);
   const yesterday =
-    prevKey === dayKey ? today : computeRawPrices(good, port.id, prevKey);
+    prevKey === dayKey ? today : computeRawPrices(good, port.id, prevKey, isSmallPort);
 
   const deltaPct =
     yesterday.marketPrice > 0

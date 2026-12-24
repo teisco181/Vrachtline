@@ -1012,16 +1012,18 @@ export function WorldMap2D({
 
       // 7. World Ports & Custom Coastal Ports (with smart label collision decluttering)
       const placedBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
-      // Sort ports so selected, owned, and active-ship ports get label priority when zoomed out
+      // Sort ports so selected, owned, and active-ship ports get label priority; small ports come last
       const orderedPorts = [...curAllPorts].sort((a, b) => {
         const aScore =
           (a.id === curSelPortId ? 100 : 0) +
           (curBuiltPorts[a.id] ? 50 : 0) +
-          (curShips.some((s) => !s.voyage && s.currentPortId === a.id) ? 25 : 0);
+          (curShips.some((s) => !s.voyage && s.currentPortId === a.id) ? 25 : 0) +
+          (a.isSmallPort ? -15 : 0);
         const bScore =
           (b.id === curSelPortId ? 100 : 0) +
           (curBuiltPorts[b.id] ? 50 : 0) +
-          (curShips.some((s) => !s.voyage && s.currentPortId === b.id) ? 25 : 0);
+          (curShips.some((s) => !s.voyage && s.currentPortId === b.id) ? 25 : 0) +
+          (b.isSmallPort ? -15 : 0);
         return bScore - aScore;
       });
 
@@ -1036,7 +1038,7 @@ export function WorldMap2D({
 
         if (isSelected) {
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 12, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, port.isSmallPort ? 9 : 12, 0, Math.PI * 2);
           ctx.fillStyle = isDark ? 'rgba(245, 158, 11, 0.28)' : 'rgba(217, 119, 6, 0.24)';
           ctx.fill();
         }
@@ -1051,8 +1053,22 @@ export function WorldMap2D({
                 ? '#0284C7'
                 : '#10B981';
           ctx.fill();
-          ctx.strokeStyle = port.isCustom ? '#FEF08A' : isDark ? '#09131d' : '#ffffff';
-          ctx.lineWidth = 1.7;
+          ctx.strokeStyle = built.hasFuelStation
+            ? '#38BDF8'
+            : port.isCustom
+              ? '#FEF08A'
+              : isDark
+                ? '#09131d'
+                : '#ffffff';
+          ctx.lineWidth = built.hasFuelStation ? 2.1 : 1.7;
+          ctx.stroke();
+        } else if (port.isSmallPort) {
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, isSelected ? 4.4 : 2.6, 0, Math.PI * 2);
+          ctx.fillStyle = isSelected ? '#FDE68A' : isDark ? '#CBD5E1' : '#F8FAFC';
+          ctx.fill();
+          ctx.strokeStyle = port.pirateRiskZone ? '#E11D48' : '#64748B';
+          ctx.lineWidth = 1.1;
           ctx.stroke();
         } else {
           ctx.beginPath();
@@ -1068,26 +1084,35 @@ export function WorldMap2D({
           ctx.stroke();
         }
 
-        // Port label (gated separately for own vs public ports)
-        const showPortLabel = built || port.isCustom ? curLabels.ownPorts : curLabels.publicPorts;
+        // Port label (gated separately for own vs public ports; small ports show when zoomed in or active)
+        const showSmallLabel =
+          !port.isSmallPort || cam.zoom >= 1.6 || isSelected || dockedCount > 0;
+        const showPortLabel =
+          showSmallLabel && (built || port.isCustom ? curLabels.ownPorts : curLabels.publicPorts);
         if (showPortLabel) {
-          ctx.font = built || port.hasFuel
-            ? '600 10.5px "Plus Jakarta Sans", sans-serif'
-            : '500 10px "Plus Jakarta Sans", sans-serif';
+          ctx.font = port.isSmallPort
+            ? '500 9px "Plus Jakarta Sans", sans-serif'
+            : built || port.hasFuel
+              ? '600 10.5px "Plus Jakarta Sans", sans-serif'
+              : '500 10px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'left';
           const tierTag = built
-            ? ` [${PORT_TIER_SPECS[built.tier].shortBadge} ${occ?.totalUsed}/${occ?.totalBought}]`
+            ? ` [${PORT_TIER_SPECS[built.tier].shortBadge} ${occ?.totalUsed}/${occ?.totalBought}${
+                built.hasFuelStation ? ' · Tank' : ''
+              }]`
             : port.hasFuel
               ? ' [Tank]'
               : '';
           const shipTag = dockedCount > 0 ? ` · ${dockedCount}s` : '';
           const labelText = `${port.name}${tierTag}${shipTag}`;
           const textW = ctx.measureText(labelText).width;
+          const pillH = port.isSmallPort ? 12 : 14;
+          const offsetX = port.isSmallPort ? 5 : 7;
           const box = {
-            x1: pt.x + 7,
-            y1: pt.y - 8,
-            x2: pt.x + 7 + textW + 8,
-            y2: pt.y + 6,
+            x1: pt.x + offsetX,
+            y1: pt.y - (port.isSmallPort ? 6 : 8),
+            x2: pt.x + offsetX + textW + (port.isSmallPort ? 6 : 8),
+            y2: pt.y + (port.isSmallPort ? 6 : 6),
           };
 
           const overlaps =
@@ -1100,11 +1125,17 @@ export function WorldMap2D({
 
           if (!overlaps) {
             placedBoxes.push(box);
-            ctx.fillStyle = isDark ? 'rgba(9, 19, 29, 0.84)' : 'rgba(255, 255, 255, 0.92)';
-            ctx.fillRect(box.x1, box.y1, textW + 6, 14);
-            ctx.strokeStyle = isDark ? 'rgba(51, 65, 85, 0.45)' : 'rgba(148, 163, 184, 0.45)';
-            ctx.lineWidth = 0.75;
-            ctx.strokeRect(box.x1, box.y1, textW + 6, 14);
+            ctx.fillStyle = isDark
+              ? port.isSmallPort
+                ? 'rgba(9, 19, 29, 0.72)'
+                : 'rgba(9, 19, 29, 0.84)'
+              : port.isSmallPort
+                ? 'rgba(255, 255, 255, 0.84)'
+                : 'rgba(255, 255, 255, 0.92)';
+            ctx.fillRect(box.x1, box.y1, textW + (port.isSmallPort ? 4 : 6), pillH);
+            ctx.strokeStyle = isDark ? 'rgba(51, 65, 85, 0.4)' : 'rgba(148, 163, 184, 0.4)';
+            ctx.lineWidth = 0.7;
+            ctx.strokeRect(box.x1, box.y1, textW + (port.isSmallPort ? 4 : 6), pillH);
 
             ctx.fillStyle = isSelected
               ? isDark
@@ -1114,10 +1145,14 @@ export function WorldMap2D({
                 ? isDark
                   ? '#F1F5F9'
                   : '#0F172A'
-                : isDark
-                  ? '#CBD5E1'
-                  : '#1E293B';
-            ctx.fillText(labelText, pt.x + 10, pt.y + 2);
+                : port.isSmallPort
+                  ? isDark
+                    ? '#94A3B8'
+                    : '#475569'
+                  : isDark
+                    ? '#CBD5E1'
+                    : '#1E293B';
+            ctx.fillText(labelText, pt.x + (port.isSmallPort ? 7 : 10), pt.y + 2);
           }
         }
       }
@@ -2166,13 +2201,24 @@ export function WorldMap2D({
         >
           <div className="font-semibold text-slate-900">
             {hoveredPort.port.name}
-            {hoveredPort.port.isCustom ? ' (Eigen Kusthaven)' : `, ${hoveredPort.port.country}`}
+            {hoveredPort.port.isCustom
+              ? ' (Eigen Kusthaven)'
+              : hoveredPort.port.isSmallPort
+                ? ' (Kleine haven)'
+                : `, ${hoveredPort.port.country}`}
           </div>
           {builtPorts[hoveredPort.port.id] ? (
             <div className="text-emerald-700 font-medium mt-0.5">
               Eigen Haven ({PORT_TIER_SPECS[builtPorts[hoveredPort.port.id].tier].label}) ·{' '}
               {computePortOccupancy(builtPorts[hoveredPort.port.id], ships).totalUsed}/
-              {computePortOccupancy(builtPorts[hoveredPort.port.id], ships).totalBought} stations · Goedkoop laden/lossen
+              {computePortOccupancy(builtPorts[hoveredPort.port.id], ships).totalBought} stations ·{' '}
+              {builtPorts[hoveredPort.port.id].hasFuelStation
+                ? `Tankstation €${OWNED_REFUEL_PRICE_PER_LITER.toFixed(2).replace('.', ',')}/L`
+                : 'Geen tankstation-upgrade'}
+            </div>
+          ) : hoveredPort.port.isSmallPort ? (
+            <div className="text-amber-700 mt-0.5">
+              1 kraan · Langere wachttijd · Lage opbrengst · Geen tankstation
             </div>
           ) : (
             <div className="text-sky-700 mt-0.5">
