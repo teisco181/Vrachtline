@@ -85,13 +85,8 @@ export function AuthScreen({
       }
       onAuthenticated({ ...data, isLocalMode: false });
     } catch {
-      const localRes = localAuthRequest(mode, body);
-      if (!localRes.ok) {
-        setError(localRes.data.error || 'Er is iets misgegaan.');
-        setLoading(false);
-        return;
-      }
-      onAuthenticated(localRes.data);
+      setError('Geen verbinding met de server. Probeer het later opnieuw.');
+      setLoading(false);
     }
   }
 
