@@ -2,9 +2,9 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Barlow Condensed", system-ui, sans-serif;
-  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-display: "Fredoka", "Nunito", system-ui, sans-serif;
+  --font-sans: "Nunito", system-ui, sans-serif;
+  --font-mono: "Fredoka", "Nunito", system-ui, sans-serif;
 }
 
 @layer base {
@@ -12,17 +12,26 @@
   body,
   #root {
     height: 100%;
+    overflow-x: hidden;
     font-family: var(--font-sans);
-    background-color: #f4f7fa;
-    color: #0f172a;
+    background-color: #e8f4fb;
+    background-image:
+      radial-gradient(circle at 12% 18%, rgba(56, 189, 248, 0.16), transparent 42%),
+      radial-gradient(circle at 88% 82%, rgba(251, 191, 36, 0.14), transparent 42%),
+      radial-gradient(circle at 75% 15%, rgba(52, 211, 153, 0.12), transparent 38%);
+    color: #0f2940;
     transition: background-color 180ms ease, color 180ms ease;
   }
 
   html.dark,
   html.dark body,
   html.dark #root {
-    background-color: #09131d;
-    color: #f1f5f9;
+    background-color: #0d1c2e;
+    background-image:
+      radial-gradient(circle at 14% 16%, rgba(56, 189, 248, 0.13), transparent 44%),
+      radial-gradient(circle at 84% 80%, rgba(245, 158, 11, 0.1), transparent 42%),
+      radial-gradient(circle at 78% 12%, rgba(99, 102, 241, 0.12), transparent 38%);
+    color: #f0f9ff;
   }
 
   .tabular-nums {
@@ -30,25 +39,118 @@
   }
 }
 
-/* Custom subtle scrollbars for command panels */
+/* Playful tactile game controls & animations */
+@keyframes modalPop {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes gentleBob {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(-1deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(1.2deg);
+  }
+}
+
+@keyframes waveShift {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 120px 0;
+  }
+}
+
+.modal-pop {
+  animation: modalPop 220ms cubic-bezier(0.22, 1.15, 0.36, 1) both;
+}
+
+.gentle-bob {
+  animation: gentleBob 3.6s ease-in-out infinite;
+}
+
+.playful-btn {
+  transition: transform 140ms cubic-bezier(0.22, 1.2, 0.36, 1), filter 140ms ease,
+    background-color 140ms ease;
+}
+
+.playful-btn:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+}
+
+.playful-btn:active:not(:disabled) {
+  transform: translateY(1.5px);
+}
+
+.game-banner-scrim {
+  background: linear-gradient(
+    to top,
+    rgba(10, 26, 44, 0.88) 0%,
+    rgba(10, 26, 44, 0.56) 55%,
+    rgba(10, 26, 44, 0.22) 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-pop,
+  .gentle-bob {
+    animation: none !important;
+  }
+  .playful-btn {
+    transition: none !important;
+  }
+  .playful-btn:hover:not(:disabled),
+  .playful-btn:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+/* Hide scrollbars cleanly on touch horizontal nav strips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Chunky friendly scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(148, 163, 184, 0.14);
+  background: rgba(14, 116, 144, 0.08);
+  border-radius: 999px;
 }
 
 html.dark ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(15, 23, 42, 0.45);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.35);
-  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.42);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.55);
+  background: rgba(14, 165, 233, 0.65);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }

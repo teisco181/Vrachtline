@@ -279,28 +279,31 @@ export function PirateDefenseModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/65 dark:bg-black/80 flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl bg-white dark:bg-[#0f1c29] border border-rose-300 dark:border-rose-500/50 rounded-xl overflow-hidden flex flex-col max-h-[92vh] shadow-2xl">
+    <div className="fixed inset-0 z-50 bg-sky-950/60 dark:bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div className="modal-pop w-full max-w-4xl bg-[#fffef9] dark:bg-[#11243a] border-2 border-rose-400 dark:border-rose-500/70 rounded-[28px] overflow-hidden flex flex-col max-h-[92vh] shadow-[0_20px_50px_rgba(14,74,116,0.32)]">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-rose-50 dark:bg-rose-950/30 flex items-center justify-between gap-4">
+        <div className="px-6 py-5 bg-gradient-to-r from-orange-500 via-rose-500 to-red-500 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400" />
+            <div className="w-11 h-11 rounded-2xl bg-white/95 border-b-4 border-rose-200 flex items-center justify-center shadow-sm shrink-0">
+              <ShieldAlert className="w-5 h-5 text-rose-600" />
+            </div>
             <div>
               <h2
-                className="text-lg font-bold text-slate-900 dark:text-white tracking-wide"
+                className="text-xl font-bold text-white leading-tight drop-shadow"
                 style={{ fontFamily: 'var(--font-display)' }}
               >
-                DEKBEVEILIGING — {event.shipName}
+                Piratenalarm! · {event.shipName}
               </h2>
-              <p className="text-xs text-rose-800 dark:text-rose-200">{event.description}</p>
+              <p className="text-xs font-bold text-rose-50 mt-0.5">{event.description}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg cursor-pointer"
+            className="playful-btn p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
+            aria-label="Sluiten"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 

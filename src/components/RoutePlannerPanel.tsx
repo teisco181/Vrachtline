@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import oilRigIconUrl from '../assets/oil_rig_icon.svg';
 import {
   AlertTriangle,
   Anchor,
@@ -34,6 +35,8 @@ import {
   getFoodSupplyOffers,
   getLocationById,
   getOilTradeOffers,
+  getPortLigplaatsCounts,
+  getPortLigplaatsen,
   getRemainingRigFoodQuota,
   getRequiredDepthForSize,
   getShipFreeCargo,
@@ -42,6 +45,8 @@ import {
   getShipSpeedKnots,
   getShipTankCapacity,
   getShipUsedCargo,
+  hasFreeLigplaatsAtPort,
+  isShipParkedInStation,
   MAP_REFUEL_PRICE_PER_LITER,
   NM_TO_KM,
   OIL_RIG_FOOD_MAX_CONTAINERS,
@@ -56,11 +61,13 @@ import {
   RigFoodTrackerEntry,
   SHIP_CLASSES,
   shipClassToSize,
+  STANDPLAATS_SPECS,
 } from '../shared/maritime';
 import { getGameDayKey, getGameDayNumber, TRADE_GOODS } from '../shared/dailyMarket';
 
 interface RoutePlannerPanelProps {
   ship: PlayerShip | undefined;
+  allShips: PlayerShip[];
   balance: number;
   simElapsedHours: number;
   builtPorts: Record<string, BuiltPort>;
@@ -76,8 +83,10 @@ interface RoutePlannerPanelProps {
   onStartVoyage: (
     shipId: string,
     destinationPortId: string,
-    selectedOfferIds: string[]
+    selectedOfferIds: string[],
+    afterUnloadAction: 'ligplaats' | 'stay_station'
   ) => Promise<void>;
+  onMoveShipToLigplaats: (shipId: string) => Promise<void>;
   onOpenUpgrade: (shipId: string) => void;
   onOpenPortManager: (portId?: string, section?: 'ports' | 'standplaatsen') => void;
   onStartCoastalBuild: () => void;
@@ -89,6 +98,7 @@ interface RoutePlannerPanelProps {
 
 export function RoutePlannerPanel({
   ship,
+  allShips,
   balance,
   simElapsedHours,
   builtPorts,
@@ -101,6 +111,7 @@ export function RoutePlannerPanel({
   onPreviewWaypoints,
   onRefuel,
   onStartVoyage,
+  onMoveShipToLigplaats,
   onOpenUpgrade,
   onOpenPortManager,
   onStartCoastalBuild,
@@ -109,6 +120,7 @@ export function RoutePlannerPanel({
 }: RoutePlannerPanelProps) {
   const [destPortId, setDestPortId] = useState<string>('');
   const [selectedOfferIds, setSelectedOfferIds] = useState<string[]>([]);
+  const [afterUnloadAction, setAfterUnloadAction] = useState<'ligplaats' | 'stay_station'>('ligplaats');
   const [busy, setBusy] = useState(false);
 
   const allPorts = useMemo(() => getAllPorts(customPorts), [customPorts]);
@@ -575,7 +587,7 @@ export function RoutePlannerPanel({
           <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5 min-w-0">
             {originLoc.kind === 'rig' ? (
               <img
-                src="./assets/aistudio/image_83e9bbb3.png"
+                src={oilRigIconUrl}
                 alt=""
                 className="w-4 h-4 object-contain shrink-0 dark:invert"
               />
@@ -632,6 +644,54 @@ export function RoutePlannerPanel({
             </button>
           )}
         </div>
+
+        {/* Ligplaats / Laadstation status for idle ship in own port */}
+        {currentBuilt && isShipParkedInStation(ship) && (() => {
+          const canMove = hasFreeLigplaatsAtPort(currentBuilt, allShips, ship.classId);
+          const sz = shipClassToSize(ship.classId);
+          const used = getPortLigplaatsCounts(currentBuilt.portId, allShips)[sz];
+          const cap = getPortLigplaatsen(currentBuilt)[sz];
+          return (
+            <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/35 border-2 border-rose-300 dark:border-rose-700/70 space-y-2">
+              <div className="text-[11px] font-bold text-rose-900 dark:text-rose-200 leading-snug">
+                Dit schip ligt stil in een <strong>laadstation</strong> in {originLoc.name}. Andere schepen moeten wachten tot dit station weer vrij is!
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={!canMove || busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await onMoveShipToLigplaats(ship.id);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="playful-btn flex-1 py-1.5 px-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 border-b-2 border-emerald-600 disabled:border-slate-300 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 text-slate-950 font-extrabold text-[11px] cursor-pointer"
+                >
+                  {canMove
+                    ? `Naar ligplaats varen (${cap - used} vrij)`
+                    : `${STANDPLAATS_SPECS[sz].pluralLabel} vol (${used}/${cap})`}
+                </button>
+                {!canMove && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPortManager(currentBuilt.portId, 'standplaatsen')}
+                    className="py-1.5 px-2.5 rounded-xl bg-amber-200 hover:bg-amber-300 text-amber-950 font-bold text-[11px] cursor-pointer"
+                  >
+                    + Ligplaats
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+        {currentBuilt && ship.inLigplaats && !isShipParkedInStation(ship) && (
+          <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-700/60 text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+            <span>Ligt netjes in een ligplaats (laadstations vrij)</span>
+          </div>
+        )}
 
         {/* Fuel bar + Refuel */}
         <div className="space-y-2 pt-1">
@@ -702,7 +762,7 @@ export function RoutePlannerPanel({
               <button
                 type="button"
                 onClick={onOpenDailyMarket}
-                className="px-2.5 py-1 rounded-lg bg-violet-500 hover:bg-violet-400 border-b-2 border-violet-700 text-[11px] font-bold text-white cursor-pointer"
+                className="playful-btn px-3 py-1.5 rounded-xl bg-orange-400 hover:bg-orange-300 border-b-4 border-orange-600 text-[11px] font-extrabold text-slate-950 cursor-pointer"
               >
                 Markt &amp; Handel
               </button>
@@ -1135,18 +1195,68 @@ export function RoutePlannerPanel({
             </>
           )}
 
+          {destBuilt && (() => {
+            const sz = shipClassToSize(ship.classId);
+            const usedLp = getPortLigplaatsCounts(destBuilt.portId, allShips)[sz];
+            const capLp = getPortLigplaatsen(destBuilt)[sz];
+            const isDestFull = usedLp >= capLp;
+            return (
+              <div className="p-3 rounded-2xl bg-sky-50/80 dark:bg-[#0e2035] border-2 border-sky-200 dark:border-sky-800 space-y-2">
+                <div className="text-[11px] font-extrabold text-sky-950 dark:text-sky-100">
+                  Na aankomst in {destLoc?.name}:
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAfterUnloadAction('ligplaats')}
+                    className={`py-2 px-2.5 rounded-xl border-2 text-[11px] font-bold text-left cursor-pointer transition-all ${
+                      afterUnloadAction === 'ligplaats'
+                        ? 'bg-emerald-400/20 border-emerald-500 text-emerald-950 dark:text-emerald-200'
+                        : 'bg-white dark:bg-[#0b1929] border-sky-200 dark:border-sky-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <div>Naar ligplaats</div>
+                    <div className="text-[10px] font-normal opacity-80">
+                      {usedLp}/{capLp} bezet
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAfterUnloadAction('stay_station')}
+                    className={`py-2 px-2.5 rounded-xl border-2 text-[11px] font-bold text-left cursor-pointer transition-all ${
+                      afterUnloadAction === 'stay_station'
+                        ? 'bg-amber-400/25 border-amber-500 text-amber-950 dark:text-amber-200'
+                        : 'bg-white dark:bg-[#0b1929] border-sky-200 dark:border-sky-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <div>Blijf liggen</div>
+                    <div className="text-[10px] font-normal opacity-80">
+                      In laadstation
+                    </div>
+                  </button>
+                </div>
+                {afterUnloadAction === 'ligplaats' && isDestFull && (
+                  <div className="text-[10px] font-bold text-rose-700 dark:text-rose-300 leading-snug">
+                    Let op: alle {STANDPLAATS_SPECS[sz].pluralLabel.toLowerCase()} in {destLoc?.name} zijn vol ({usedLp}/{capLp}). Het schip blijft automatisch in het laadstation liggen.
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           <button
             type="button"
             disabled={!canSail}
             onClick={async () => {
               setBusy(true);
               try {
-                await onStartVoyage(ship.id, destPortId, selectedOfferIds);
+                await onStartVoyage(ship.id, destPortId, selectedOfferIds, afterUnloadAction);
               } finally {
                 setBusy(false);
               }
             }}
-            className="w-full py-3 px-4 bg-amber-400 hover:bg-amber-300 border-b-2 border-amber-600 disabled:border-slate-300 dark:disabled:border-slate-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 font-extrabold text-xs rounded-xl transition-all active:translate-y-[1px] flex items-center justify-center gap-2 cursor-pointer"
+            className="playful-btn w-full py-3.5 px-4 bg-amber-400 hover:bg-amber-300 border-b-4 border-amber-600 disabled:border-slate-300 dark:disabled:border-slate-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 font-bold text-sm rounded-2xl flex items-center justify-center gap-2 cursor-pointer"
+            style={{ fontFamily: 'var(--font-display)' }}
           >
             <Navigation className="w-4 h-4" />
             <span>

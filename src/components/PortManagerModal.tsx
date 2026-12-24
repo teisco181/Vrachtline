@@ -18,30 +18,35 @@ import {
   formatEur,
   getAllPorts,
   getCraneBuyCost,
-  getFleetSizeCounts,
   getPortBuildCost,
+  getPortLigplaatsCounts,
+  getPortLigplaatsen,
   getPortUpgradeCost,
   getStationBuyCost,
   getStationUpgradeCost,
+  getTotalCompanyLigplaatsen,
+  getTotalUsedLigplaatsen,
+  hasFreeLigplaatsAtPort,
+  isShipParkedInStation,
   PlayerShip,
   PORT_TIER_SPECS,
   PortCity,
   PortTier,
+  shipClassToSize,
   type ShipSizeCategory,
   STAFF_HIRE_PACK_COST,
   STAFF_HIRE_PACK_SIZE,
   STAFF_PER_CRANE,
   STAFF_PER_STATION,
   STANDPLAATS_SPECS,
-  type StandplaatsenPool,
   STATION_MAX_CRANES,
 } from '../shared/maritime';
+import bannerPortImg from '../assets/images/banner_port_island_1798100431723.jpg';
 
 interface PortManagerModalProps {
   balance: number;
   builtPorts: Record<string, BuiltPort>;
   customPorts: PortCity[];
-  standplaatsen: StandplaatsenPool;
   ships: PlayerShip[];
   initialPortId?: string | null;
   initialSection?: 'ports' | 'standplaatsen';
@@ -54,14 +59,14 @@ interface PortManagerModalProps {
   onBuyStationCrane: (portId: string, stationId: string) => Promise<void>;
   onUpgradePortDepth: (portId: string) => Promise<void>;
   onHirePortStaff: (portId: string) => Promise<void>;
-  onBuyStandplaats: (size: ShipSizeCategory) => Promise<void>;
+  onBuyStandplaats: (portId: string, size: ShipSizeCategory) => Promise<void>;
+  onMoveShipToLigplaats: (shipId: string) => Promise<void>;
 }
 
 export function PortManagerModal({
   balance,
   builtPorts,
   customPorts,
-  standplaatsen,
   ships,
   initialPortId,
   initialSection = 'ports',
@@ -75,6 +80,7 @@ export function PortManagerModal({
   onUpgradePortDepth,
   onHirePortStaff,
   onBuyStandplaats,
+  onMoveShipToLigplaats,
 }: PortManagerModalProps) {
   const allPorts = getAllPorts(customPorts);
   const [section, setSection] = useState<'ports' | 'standplaatsen'>(
@@ -91,7 +97,9 @@ export function PortManagerModal({
   const selectedCity = allPorts.find((p) => p.id === selectedPortId) || allPorts[0] || null;
   const built = selectedCity ? builtPorts[selectedCity.id] : undefined;
   const occ = built ? computePortOccupancy(built, ships) : null;
-  const fleetCounts = getFleetSizeCounts(ships);
+  const totalLpCap = getTotalCompanyLigplaatsen(builtPorts);
+  const totalLpUsed = getTotalUsedLigplaatsen(builtPorts, ships);
+  const builtPortsList = allPorts.filter((p) => Boolean(builtPorts[p.id]));
 
   const filteredPorts = allPorts.filter((p) => {
     const isBuilt = Boolean(builtPorts[p.id]);
@@ -112,78 +120,80 @@ export function PortManagerModal({
   const builtCount = Object.keys(builtPorts).length;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl max-h-[90vh] bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-700 rounded-2xl flex flex-col overflow-hidden shadow-2xl">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center">
-              <Building2 className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+    <div className="fixed inset-0 z-50 bg-sky-950/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div className="modal-pop w-full max-w-5xl max-h-[90vh] bg-[#fffef9] dark:bg-[#11243a] border-2 border-emerald-300 dark:border-emerald-600/50 rounded-[28px] flex flex-col overflow-hidden shadow-[0_20px_50px_rgba(14,74,116,0.28)]">
+        {/* Illustrated Port Header */}
+        <div className="relative shrink-0 overflow-hidden bg-teal-600">
+          <img
+            src={bannerPortImg}
+            alt="Gezellige kusthaven met vuurtoren en gekleurde pakhuizen"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover object-center"
+          />
+          <div className="game-banner-scrim relative px-6 py-5 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-400 border-b-4 border-emerald-600 flex items-center justify-center shadow-md shrink-0">
+                <Building2 className="w-5 h-5 text-slate-950" />
+              </div>
+              <div>
+                <h2
+                  className="text-xl sm:text-2xl font-bold text-white leading-tight drop-shadow"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  Havens &amp; Standplaatsen
+                </h2>
+                <p className="text-xs font-bold text-emerald-100 mt-0.5 tabular-nums">
+                  {builtCount} eigen havens · Saldo: {formatEur(balance)}
+                </p>
+              </div>
             </div>
-            <div>
-              <h2
-                className="text-xl font-bold text-slate-900 dark:text-white tracking-wide"
-                style={{ fontFamily: 'var(--font-display)' }}
-              >
-                HAVENS &amp; STANDPLAATSEN
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Beheer eigen havens ({builtCount}) en vlootstandplaatsen
-              </p>
-            </div>
-          </div>
 
-          <div className="flex items-center gap-4">
-            <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-              Saldo:{' '}
-              <span className="text-emerald-600 dark:text-emerald-400 font-semibold font-mono">
-                {formatEur(balance)}
-              </span>
-            </div>
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+              className="playful-btn p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
+              aria-label="Sluiten"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
         {/* Section Switcher */}
-        <div className="px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b1622] flex items-center justify-between gap-2 overflow-x-auto">
-          <div className="flex items-center gap-1.5 p-1 bg-slate-200/70 dark:bg-[#09131d] rounded-xl border border-slate-200 dark:border-slate-800">
+        <div className="px-6 py-3 border-b-2 border-sky-100 dark:border-sky-800/80 bg-emerald-50/60 dark:bg-[#0e2035] flex items-center justify-between gap-2 overflow-x-auto">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setSection('ports')}
-              className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
+              className={`playful-btn px-4 py-2 text-xs font-extrabold rounded-2xl whitespace-nowrap cursor-pointer border-b-4 ${
                 section === 'ports'
-                  ? 'bg-amber-400 text-slate-950 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-emerald-400 text-slate-950 border-emerald-600 shadow-sm'
+                  : 'bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-200 border-sky-200 dark:border-sky-800'
               }`}
             >
-              Havens &amp; Ligplaatsen ({builtCount})
+              Havens &amp; Kranen ({builtCount})
             </button>
             <button
               type="button"
               onClick={() => setSection('standplaatsen')}
-              className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
+              className={`playful-btn px-4 py-2 text-xs font-extrabold rounded-2xl whitespace-nowrap cursor-pointer border-b-4 ${
                 section === 'standplaatsen'
-                  ? 'bg-amber-400 text-slate-950 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-amber-400 text-slate-950 border-amber-600 shadow-sm'
+                  : 'bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-200 border-sky-200 dark:border-sky-800'
               }`}
             >
-              Standplaatsen ({ships.length}/{standplaatsen.small + standplaatsen.medium + standplaatsen.large})
+              Ligplaatsen ({totalLpUsed.small + totalLpUsed.medium + totalLpUsed.large}/
+              {totalLpCap.small + totalLpCap.medium + totalLpCap.large})
             </button>
           </div>
 
           <button
             type="button"
             onClick={onStartCoastalBuild}
-            className="px-3.5 py-1.5 bg-emerald-400 hover:bg-emerald-300 border-b-2 border-emerald-600 text-slate-950 font-bold text-xs rounded-xl flex items-center gap-1.5 whitespace-nowrap active:translate-y-[1px] cursor-pointer"
+            className="playful-btn px-4 py-2 bg-amber-400 hover:bg-amber-300 border-b-4 border-amber-600 text-slate-950 font-extrabold text-xs rounded-2xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Anchor className="w-3.5 h-3.5" />
-            <span>Kusthaven op Kaart Bouwen</span>
+            <Anchor className="w-4 h-4" />
+            <span>Nieuwe haven op kaart</span>
           </button>
         </div>
 
@@ -491,6 +501,56 @@ export function PortManagerModal({
                     );
                   })()}
 
+                  {/* Per-port Ligplaatsen card */}
+                  <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/20 border-2 border-amber-200 dark:border-amber-700/60 space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                          <Warehouse className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                          <span>Ligplaatsen in {selectedCity.name}</span>
+                        </h4>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                          Ligplaatsen horen specifiek bij {selectedCity.name}. Als alle ligplaatsen vol zijn, blijft een schip in het laadstation liggen en moeten andere boten wachten.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 tabular-nums">
+                      {(['small', 'medium', 'large'] as ShipSizeCategory[]).map((sz) => {
+                        const lpSpec = STANDPLAATS_SPECS[sz];
+                        const cap = getPortLigplaatsen(built)[sz];
+                        const used = getPortLigplaatsCounts(selectedCity.id, ships)[sz];
+                        const free = Math.max(0, cap - used);
+                        return (
+                          <div
+                            key={sz}
+                            className="p-3 rounded-xl bg-white dark:bg-[#09131d] border border-amber-200 dark:border-amber-800/70 flex flex-col justify-between gap-2"
+                          >
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {sz === 'small' ? 'Klein' : sz === 'medium' ? 'Normaal' : 'Groot'}
+                              </span>
+                              <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                                {used}/{cap}{' '}
+                                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                  ({free} vrij)
+                                </span>
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={balance < lpSpec.cost || busy}
+                              onClick={() => handleAction(() => onBuyStandplaats(selectedCity.id, sz))}
+                              className="w-full py-1.5 px-2.5 bg-amber-400 hover:bg-amber-300 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 font-bold text-[11px] rounded-lg flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>+1 · {formatEur(lpSpec.cost)}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Individual Stations, Level Upgrades & Cranes */}
                   {(() => {
                     const stations = built.stations || [];
@@ -626,19 +686,58 @@ export function PortManagerModal({
                                 </div>
 
                                 {occupant ? (
-                                  <div className="p-2 rounded bg-white dark:bg-[#09131d]/90 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-slate-900 dark:text-white tabular-nums">
-                                    <span className="flex items-center gap-1.5 font-medium truncate">
-                                      <Ship className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                                      <span className="truncate">{occupant.name}</span>
-                                    </span>
-                                    <span className="font-mono text-amber-700 dark:text-amber-300 shrink-0">
-                                      {occupant.activity === 'loading' ? 'Laden' : 'Ontladen'}{' '}
-                                      {Math.round(occupant.activityProgress * 100)}% (~{remMinutes}m)
-                                    </span>
-                                  </div>
+                                  isShipParkedInStation(occupant) ? (
+                                    <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-700/70 space-y-2">
+                                      <div className="flex items-center justify-between gap-2 text-slate-900 dark:text-white">
+                                        <span className="flex items-center gap-1.5 font-bold truncate">
+                                          <Ship className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                                          <span className="truncate">{occupant.name}</span>
+                                        </span>
+                                        <span className="px-1.5 py-0.5 rounded bg-rose-200 dark:bg-rose-500/30 text-[10px] font-bold text-rose-900 dark:text-rose-200 shrink-0">
+                                          Ligt stil in laadstation
+                                        </span>
+                                      </div>
+                                      {(() => {
+                                        const canMove = hasFreeLigplaatsAtPort(
+                                          built,
+                                          ships,
+                                          occupant.classId
+                                        );
+                                        const sz = shipClassToSize(occupant.classId);
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={!canMove || busy}
+                                            onClick={() =>
+                                              handleAction(() => onMoveShipToLigplaats(occupant.id))
+                                            }
+                                            className="w-full py-1.5 px-2.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 text-slate-950 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                                          >
+                                            <Warehouse className="w-3.5 h-3.5" />
+                                            <span>
+                                              {canMove
+                                                ? 'Naar ligplaats varen (station vrijmaken)'
+                                                : `Alle ${STANDPLAATS_SPECS[sz].pluralLabel.toLowerCase()} vol`}
+                                            </span>
+                                          </button>
+                                        );
+                                      })()}
+                                    </div>
+                                  ) : (
+                                    <div className="p-2 rounded bg-white dark:bg-[#09131d]/90 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-slate-900 dark:text-white tabular-nums">
+                                      <span className="flex items-center gap-1.5 font-medium truncate">
+                                        <Ship className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                                        <span className="truncate">{occupant.name}</span>
+                                      </span>
+                                      <span className="font-mono text-amber-700 dark:text-amber-300 shrink-0">
+                                        {occupant.activity === 'loading' ? 'Laden' : 'Ontladen'}{' '}
+                                        {Math.round(occupant.activityProgress * 100)}% (~{remMinutes}m)
+                                      </span>
+                                    </div>
+                                  )
                                 ) : (
                                   <div className="text-emerald-600 dark:text-emerald-400 font-medium">
-                                    Ligplaats vrij
+                                    Laadstation vrij
                                   </div>
                                 )}
 
@@ -719,75 +818,149 @@ export function PortManagerModal({
           </div>
         )}
 
-        {/* Section 2: Standplaatsen Pool */}
+        {/* Section 2: Per-Haven Ligplaatsen */}
         {section === 'standplaatsen' && (
           <div className="flex-1 overflow-y-auto p-6 space-y-5">
-            <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800">
+            <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/25 border-2 border-amber-200 dark:border-amber-700/60">
               <div className="flex items-start gap-3">
                 <Warehouse className="w-5 h-5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Vlootstandplaatsen per Scheepssoort
+                    Ligplaatsen per Haven
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                    Elk vrachtschip heeft een standplaats nodig om te kunnen varen. Standplaatsen zijn niet gekoppeld aan één specifiek schip en kunnen vrij worden gebruikt door elk schip van diezelfde soort (klein, normaal of groot).
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                    Ligplaatsen zijn gekoppeld aan elke eigen haven apart. Als alle ligplaatsen in een haven vol zijn, blijft een schip in het laadstation liggen en moeten andere schepen wachten tot er plek vrijkomt.
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {(['small', 'medium', 'large'] as ShipSizeCategory[]).map((sz) => {
-                const spec = STANDPLAATS_SPECS[sz];
-                const used = fleetCounts[sz];
-                const total = standplaatsen[sz] ?? 0;
-                const free = Math.max(0, total - used);
-
-                return (
-                  <div
-                    key={sz}
-                    className="p-5 rounded-xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-4"
-                  >
-                    <div className="space-y-2">
-                      <div className="text-base font-bold text-slate-900 dark:text-white">
-                        {spec.pluralLabel}
-                      </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">{spec.description}</p>
-                      <div className="pt-2 space-y-1 text-xs tabular-nums">
-                        <div className="flex justify-between">
-                          <span className="text-slate-500 dark:text-slate-400">Totaal plaatsen:</span>
-                          <span className="font-mono font-bold text-slate-900 dark:text-white">
-                            {total}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-500 dark:text-slate-400">Schepen in bezit:</span>
-                          <span className="font-mono font-semibold text-amber-600 dark:text-amber-400">
-                            {used}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-500 dark:text-slate-400">Vrij beschikbaar:</span>
-                          <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                            {free}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={balance < spec.cost || busy}
-                      onClick={() => handleAction(() => onBuyStandplaats(sz))}
-                      className="w-full py-2.5 px-4 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 font-semibold text-xs rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+            {builtPortsList.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 text-center space-y-3">
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                  Bouw eerst een eigen haven om ligplaatsen te kopen en te beheren.
+                </p>
+                <button
+                  type="button"
+                  onClick={onStartCoastalBuild}
+                  className="playful-btn px-4 py-2 bg-amber-400 hover:bg-amber-300 border-b-4 border-amber-600 text-slate-950 font-extrabold text-xs rounded-2xl cursor-pointer"
+                >
+                  Nieuwe haven op kaart bouwen
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {builtPortsList.map((city) => {
+                  const bp = builtPorts[city.id];
+                  const lp = getPortLigplaatsen(bp);
+                  const usedMap = getPortLigplaatsCounts(city.id, ships);
+                  const parkedHere = ships.filter(
+                    (s) => s.currentPortId === city.id && isShipParkedInStation(s)
+                  );
+                  return (
+                    <div
+                      key={city.id}
+                      className="p-5 rounded-2xl bg-slate-50 dark:bg-[#0b1622] border-2 border-slate-200 dark:border-slate-800 space-y-4"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>+1 Standplaats · {formatEur(spec.cost)}</span>
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div>
+                          <h4 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                            <Anchor className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                            <span>{city.name}</span>
+                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                              ({PORT_TIER_SPECS[bp.tier].label})
+                            </span>
+                          </h4>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedPortId(city.id);
+                            setSection('ports');
+                          }}
+                          className="text-xs font-bold text-sky-700 dark:text-sky-300 hover:underline cursor-pointer"
+                        >
+                          Open stations &amp; kranen
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 tabular-nums">
+                        {(['small', 'medium', 'large'] as ShipSizeCategory[]).map((sz) => {
+                          const spec = STANDPLAATS_SPECS[sz];
+                          const used = usedMap[sz];
+                          const total = lp[sz];
+                          const free = Math.max(0, total - used);
+                          return (
+                            <div
+                              key={sz}
+                              className="p-4 rounded-xl bg-white dark:bg-[#09131d] border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-3"
+                            >
+                              <div className="space-y-1.5">
+                                <div className="text-sm font-bold text-slate-900 dark:text-white">
+                                  {spec.pluralLabel}
+                                </div>
+                                <div className="flex justify-between text-xs">
+                                  <span className="text-slate-500 dark:text-slate-400">Bezet:</span>
+                                  <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                                    {used}/{total}
+                                  </span>
+                                </div>
+                                <div className="flex justify-between text-xs">
+                                  <span className="text-slate-500 dark:text-slate-400">Vrij:</span>
+                                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                                    {free}
+                                  </span>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={balance < spec.cost || busy}
+                                onClick={() => handleAction(() => onBuyStandplaats(city.id, sz))}
+                                className="w-full py-2 px-3 bg-amber-400 hover:bg-amber-300 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 font-bold text-xs rounded-xl flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>+1 Ligplaats · {formatEur(spec.cost)}</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {parkedHere.length > 0 && (
+                        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-2">
+                          <div className="text-xs font-bold text-rose-800 dark:text-rose-200">
+                            Schepen die momenteel in een laadstation in {city.name} blijven liggen:
+                          </div>
+                          <div className="space-y-1.5">
+                            {parkedHere.map((ps) => {
+                              const canMove = hasFreeLigplaatsAtPort(bp, ships, ps.classId);
+                              return (
+                                <div
+                                  key={ps.id}
+                                  className="flex items-center justify-between gap-2 text-xs bg-white dark:bg-[#09131d] px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-800/70"
+                                >
+                                  <span className="font-bold text-slate-900 dark:text-white truncate">
+                                    {ps.name}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={!canMove || busy}
+                                    onClick={() => handleAction(() => onMoveShipToLigplaats(ps.id))}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 text-slate-950 font-bold text-[11px] cursor-pointer whitespace-nowrap"
+                                  >
+                                    {canMove ? 'Naar ligplaats' : 'Ligplaatsen vol'}
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -142,6 +142,7 @@ export interface ActiveVoyage {
   cargoMode?: VoyageCargoMode;
   purchaseCostPaid?: number;
   loadingFeePaid?: number;
+  afterUnloadAction?: 'ligplaats' | 'stay_station'; // per vaarrit: naar ligplaats varen of in laadstation blijven liggen
   eventChecked: boolean;
   eventTriggered: boolean;
 }
@@ -206,6 +207,7 @@ export interface BuiltPort {
   depthLevel: 1 | 2 | 3; // 1 = 8m (klein), 2 = 12m (normaal), 3 = 16m (groot)
   staffCount: number; // aantal personeelsleden in deze haven
   stations: PortStation[];
+  ligplaatsen?: StandplaatsenPool; // ligplaatsen gekoppeld per haven
   builtAtMs: number;
 }
 
@@ -224,6 +226,7 @@ export interface PlayerShip {
   activityProgress: number; // 0..1 for loading/unloading
   activityDurationHours: number;
   assignedStationId: string | null;
+  inLigplaats?: boolean; // true als het schip in een ligplaats van currentPortId ligt
   pendingVoyage: ActiveVoyage | null;
   cargoHold: Record<string, number>; // gekochte containers aan boord (blijven tot speler verkoopt)
   totalVoyages: number;
@@ -250,7 +253,8 @@ export interface CompanyState {
   customFuelStations: FuelStation[];
   rigFoodTracker: Record<string, RigFoodTrackerEntry>;
   ownedRefuelStations: Record<string, boolean>;
-  standplaatsen: StandplaatsenPool;
+  standplaatsen: StandplaatsenPool; // legacy/totaaloverzicht (echte opslag zit per haven in ports[id].ligplaatsen)
+  ligplaatsenMigrated?: boolean;
   ships: PlayerShip[];
   activeEvents: ActiveMaritimeEvent[];
   logs: LogEntry[];
@@ -571,24 +575,24 @@ export const STANDPLAATS_SPECS: Record<
 > = {
   small: {
     size: 'small',
-    label: 'Kleine standplaats',
-    pluralLabel: 'Kleine standplaatsen',
+    label: 'Kleine ligplaats',
+    pluralLabel: 'Kleine ligplaatsen',
     cost: 25000,
-    description: 'Geeft plek aan 1 klein vrachtschip (vrij bruikbaar door elk klein schip).',
+    description: 'Geeft in deze haven plek aan 1 klein vrachtschip buiten het laadstation.',
   },
   medium: {
     size: 'medium',
-    label: 'Gemiddelde standplaats',
-    pluralLabel: 'Gemiddelde standplaatsen',
+    label: 'Gemiddelde ligplaats',
+    pluralLabel: 'Gemiddelde ligplaatsen',
     cost: 65000,
-    description: 'Geeft plek aan 1 normaal vrachtschip (vrij bruikbaar door elk normaal schip).',
+    description: 'Geeft in deze haven plek aan 1 normaal vrachtschip buiten het laadstation.',
   },
   large: {
     size: 'large',
-    label: 'Grote standplaats',
-    pluralLabel: 'Grote standplaatsen',
+    label: 'Grote ligplaats',
+    pluralLabel: 'Grote ligplaatsen',
     cost: 140000,
-    description: 'Geeft plek aan 1 groot vrachtschip (vrij bruikbaar door elk groot schip).',
+    description: 'Geeft in deze haven plek aan 1 groot vrachtschip buiten het laadstation.',
   },
 };
 
@@ -601,11 +605,96 @@ export function getFleetSizeCounts(ships: PlayerShip[]): StandplaatsenPool {
   return counts;
 }
 
-export function hasFreeStandplaats(company: CompanyState, classId: ShipClassId): boolean {
+export function isShipParkedInStation(ship: PlayerShip): boolean {
+  return Boolean(
+    !ship.voyage &&
+      !ship.refuelDivert &&
+      ship.currentPortId &&
+      ship.activity === 'idle' &&
+      ship.assignedStationId &&
+      ship.assignedStationId !== '__public__' &&
+      ship.assignedStationId !== '__rig__'
+  );
+}
+
+export function getPortLigplaatsen(builtPort?: BuiltPort | null): StandplaatsenPool {
+  if (!builtPort?.ligplaatsen) {
+    return { small: 0, medium: 0, large: 0 };
+  }
+  return {
+    small: Math.max(0, Math.floor(builtPort.ligplaatsen.small || 0)),
+    medium: Math.max(0, Math.floor(builtPort.ligplaatsen.medium || 0)),
+    large: Math.max(0, Math.floor(builtPort.ligplaatsen.large || 0)),
+  };
+}
+
+export function getPortLigplaatsCounts(portId: string, ships: PlayerShip[]): StandplaatsenPool {
+  const counts: StandplaatsenPool = { small: 0, medium: 0, large: 0 };
+  for (const s of ships) {
+    if (
+      s.currentPortId === portId &&
+      !s.voyage &&
+      !s.refuelDivert &&
+      s.activity === 'idle' &&
+      s.inLigplaats === true
+    ) {
+      counts[shipClassToSize(s.classId)] += 1;
+    }
+  }
+  return counts;
+}
+
+export function getTotalCompanyLigplaatsen(
+  ports: Record<string, BuiltPort>
+): StandplaatsenPool {
+  const totals: StandplaatsenPool = { small: 0, medium: 0, large: 0 };
+  for (const bp of Object.values(ports || {})) {
+    const lp = getPortLigplaatsen(bp);
+    totals.small += lp.small;
+    totals.medium += lp.medium;
+    totals.large += lp.large;
+  }
+  return totals;
+}
+
+export function getTotalUsedLigplaatsen(
+  ports: Record<string, BuiltPort>,
+  ships: PlayerShip[]
+): StandplaatsenPool {
+  const totals: StandplaatsenPool = { small: 0, medium: 0, large: 0 };
+  for (const bp of Object.values(ports || {})) {
+    const used = getPortLigplaatsCounts(bp.portId, ships);
+    totals.small += used.small;
+    totals.medium += used.medium;
+    totals.large += used.large;
+  }
+  return totals;
+}
+
+export function hasFreeLigplaatsAtPort(
+  builtPort: BuiltPort | undefined,
+  ships: PlayerShip[],
+  classId: ShipClassId
+): boolean {
+  if (!builtPort) return false;
   const size = shipClassToSize(classId);
-  const counts = getFleetSizeCounts(company.ships);
-  const limit = company.standplaatsen?.[size] ?? 0;
-  return counts[size] < limit;
+  const used = getPortLigplaatsCounts(builtPort.portId, ships);
+  const cap = getPortLigplaatsen(builtPort)[size];
+  return used[size] < cap;
+}
+
+export function hasFreeStandplaats(
+  company: CompanyState,
+  classId: ShipClassId,
+  portId?: string
+): boolean {
+  if (portId) {
+    return hasFreeLigplaatsAtPort(company.ports?.[portId], company.ships, classId);
+  }
+  const size = shipClassToSize(classId);
+  const totals = getTotalCompanyLigplaatsen(company.ports);
+  const used = getTotalUsedLigplaatsen(company.ports, company.ships);
+  return used[size] < totals[size];
 }
 
 export function getShipSellValue(ship: PlayerShip): number {
@@ -764,6 +853,7 @@ export function createBuiltPort(portId: string, tier: PortTier): BuiltPort {
         { id: `${portId}-st-1`, level: 'small', cranes: 1 },
         { id: `${portId}-st-2`, level: 'small', cranes: 1 },
       ],
+      ligplaatsen: { small: 1, medium: 0, large: 0 },
       builtAtMs: now,
     };
   }
@@ -777,6 +867,7 @@ export function createBuiltPort(portId: string, tier: PortTier): BuiltPort {
         { id: `${portId}-st-1`, level: 'medium', cranes: 2 },
         { id: `${portId}-st-2`, level: 'medium', cranes: 2 },
       ],
+      ligplaatsen: { small: 1, medium: 1, large: 0 },
       builtAtMs: now,
     };
   }
@@ -791,6 +882,7 @@ export function createBuiltPort(portId: string, tier: PortTier): BuiltPort {
       { id: `${portId}-st-3`, level: 'medium', cranes: 2 },
       { id: `${portId}-st-4`, level: 'medium', cranes: 2 },
     ],
+    ligplaatsen: { small: 1, medium: 1, large: 1 },
     builtAtMs: now,
   };
 }
@@ -808,7 +900,12 @@ export function computePortOccupancy(builtPort: BuiltPort, ships: PlayerShip[]) 
   const activeAtPort = ships.filter(
     (s) =>
       s.currentPortId === builtPort.portId &&
-      (s.activity === 'loading' || s.activity === 'unloading')
+      !s.voyage &&
+      !s.refuelDivert &&
+      (s.activity === 'loading' || s.activity === 'unloading' || isShipParkedInStation(s))
+  );
+  const parkedInStationAtPort = ships.filter(
+    (s) => s.currentPortId === builtPort.portId && isShipParkedInStation(s)
   );
   const queuedAtPort = ships.filter(
     (s) =>
@@ -825,6 +922,8 @@ export function computePortOccupancy(builtPort: BuiltPort, ships: PlayerShip[]) 
 
   const totalCranes = stations.reduce((acc, st) => acc + st.cranes, 0);
   const largeCount = stations.filter((st) => st.level === 'large').length;
+  const ligplaatsen = getPortLigplaatsen(builtPort);
+  const ligplaatsenUsed = getPortLigplaatsCounts(builtPort.portId, ships);
 
   return {
     totalUsed: activeAtPort.length,
@@ -834,9 +933,13 @@ export function computePortOccupancy(builtPort: BuiltPort, ships: PlayerShip[]) 
     totalCranes,
     requiredStaff: getRequiredPortStaff(builtPort),
     queuedCount: queuedAtPort.length,
+    parkedInStationCount: parkedInStationAtPort.length,
     activeShips: activeAtPort,
+    parkedInStationShips: parkedInStationAtPort,
     queuedShips: queuedAtPort,
     stationOccupants,
+    ligplaatsen,
+    ligplaatsenUsed,
   };
 }
 
@@ -1731,9 +1834,9 @@ export function computeVoyagePlan(
   const weather = evaluateRouteWeather(waypoints, weatherCells);
   const effectiveSpeed = getShipSpeedKnots(ship) * weather.speedMultiplier;
 
-  // Scaled so short hops are ~0.7–2.5h and transoceanic routes cap strictly at 36.0h
-  const rawHours = distanceNm / (effectiveSpeed * 12.2);
-  const durationHours = Number(Math.min(36, Math.max(0.5, rawHours)).toFixed(2));
+  // Shortened voyage times (~1.6x faster): short hops ~0.3–1.6h, transoceanic routes cap at 24.0h
+  const rawHours = distanceNm / (effectiveSpeed * 19.5);
+  const durationHours = Number(Math.min(24, Math.max(0.25, rawHours)).toFixed(2));
   const fuelLiters = Number(
     (distanceNm * getShipFuelPerNm(ship) * weather.fuelMultiplier).toFixed(1)
   );
@@ -1958,6 +2061,7 @@ export function createStarterShip(
     activityProgress: 0,
     activityDurationHours: 0.1,
     assignedStationId: null,
+    inLigplaats: false,
     pendingVoyage: null,
     cargoHold: {},
     totalVoyages: 0,
@@ -1970,7 +2074,7 @@ export function createInitialCompanyState(companyName: string): CompanyState {
     companyName,
     balance: 260000,
     reputation: 10,
-    timeScale: 60, // Playable accelerated default (1 min = 1 hr), adjustable down to 1x Real-Time!
+    timeScale: 1, // Fixed 1x Real-Time speed
     ports: {},
     customPorts: [],
     customRigs: [],

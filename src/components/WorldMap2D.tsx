@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Anchor, Compass, Crosshair, Maximize2, Minus, Plus, X } from 'lucide-react';
+import oilRigIconUrl from '../assets/oil_rig_icon.svg';
 import {
   type BuiltPort,
   computePortOccupancy,
@@ -121,6 +122,67 @@ function formatScaleDistance(meters: number): string {
   return `${Math.round(meters)} m`;
 }
 
+function drawOilRigGlyph(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number
+) {
+  const s = size / 120;
+  const ox = cx - size / 2;
+  const oy = cy - size / 2;
+  ctx.save();
+  ctx.translate(ox, oy);
+  ctx.scale(s, s);
+  ctx.fillStyle = '#0F172A';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  // Beacon & crown
+  ctx.beginPath();
+  ctx.arc(37, 18, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillRect(26, 28, 22, 7);
+  // Derrick tower
+  ctx.beginPath();
+  ctx.moveTo(30, 36);
+  ctx.lineTo(23, 73);
+  ctx.moveTo(44, 36);
+  ctx.lineTo(51, 73);
+  ctx.moveTo(28, 46);
+  ctx.lineTo(46, 46);
+  ctx.moveTo(28, 46);
+  ctx.lineTo(48, 59);
+  ctx.moveTo(46, 46);
+  ctx.lineTo(26, 59);
+  ctx.moveTo(26, 59);
+  ctx.lineTo(48, 59);
+  ctx.moveTo(26, 59);
+  ctx.lineTo(50, 72);
+  ctx.moveTo(48, 59);
+  ctx.lineTo(24, 72);
+  ctx.stroke();
+  // Storage blocks
+  ctx.fillRect(59, 46, 18, 9);
+  ctx.fillRect(59, 58, 18, 15);
+  ctx.fillRect(82, 52, 18, 9);
+  ctx.fillRect(82, 64, 18, 9);
+  // Hull & pontoons
+  ctx.beginPath();
+  ctx.moveTo(11, 77);
+  ctx.lineTo(109, 77);
+  ctx.lineTo(109, 85);
+  ctx.quadraticCurveTo(109, 97, 95, 97);
+  ctx.lineTo(25, 97);
+  ctx.quadraticCurveTo(11, 97, 11, 85);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillRect(23, 101, 25, 10);
+  ctx.fillRect(72, 101, 25, 10);
+  ctx.restore();
+}
+
 export function WorldMap2D({
   ships,
   builtPorts,
@@ -149,7 +211,7 @@ export function WorldMap2D({
 }: WorldMap2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rigIconRef = useRef<HTMLCanvasElement | null>(null);
+  const rigIconRef = useRef<HTMLImageElement | null>(null);
   const fuelIconRef = useRef<HTMLImageElement | null>(null);
 
   // Smooth Google Earth camera refs (60fps animation without React re-render lag)
@@ -252,34 +314,25 @@ export function WorldMap2D({
     [customFuelStations]
   );
 
-  // Load oil rig icon (strip white background) & fuel station SVG icon once
+  // Load bundled SVG oil rig icon & fuel station SVG icon safely (onload before src)
   useEffect(() => {
     const img = new Image();
-    img.src = './assets/aistudio/image_83e9bbb3.png';
     img.onload = () => {
-      const off = document.createElement('canvas');
-      off.width = img.width;
-      off.height = img.height;
-      const octx = off.getContext('2d');
-      if (octx) {
-        octx.drawImage(img, 0, 0);
-        const data = octx.getImageData(0, 0, off.width, off.height);
-        const px = data.data;
-        for (let i = 0; i < px.length; i += 4) {
-          if (px[i] > 235 && px[i + 1] > 235 && px[i + 2] > 235) {
-            px[i + 3] = 0;
-          }
-        }
-        octx.putImageData(data, 0, 0);
-        rigIconRef.current = off;
-      }
+      rigIconRef.current = img;
     };
+    img.src = oilRigIconUrl;
+    if (img.complete && img.naturalWidth > 0) {
+      rigIconRef.current = img;
+    }
 
     const fuelImg = new Image();
-    fuelImg.src = './assets/fuel_station_icon.svg';
     fuelImg.onload = () => {
       fuelIconRef.current = fuelImg;
     };
+    fuelImg.src = './assets/fuel_station_icon.svg';
+    if (fuelImg.complete && fuelImg.naturalWidth > 0) {
+      fuelIconRef.current = fuelImg;
+    }
   }, []);
 
   // Pre-warm 110m atlas immediately and 50m lazily when zoomed in
@@ -1093,11 +1146,10 @@ export function WorldMap2D({
         ctx.lineWidth = rig.isCustom ? 2.1 : 1.5;
         ctx.stroke();
 
-        if (rigIconRef.current) {
+        if (rigIconRef.current && rigIconRef.current.complete && rigIconRef.current.naturalWidth > 0) {
           ctx.drawImage(rigIconRef.current, pt.x - 8, pt.y - 8, 16, 16);
         } else {
-          ctx.fillStyle = '#0F172A';
-          ctx.fillRect(pt.x - 4, pt.y - 4, 8, 8);
+          drawOilRigGlyph(ctx, pt.x, pt.y, 16);
         }
 
         // Rig label (gated separately for own vs public oil rigs)
@@ -1252,11 +1304,13 @@ export function WorldMap2D({
         ctx.lineWidth = 2.2;
         ctx.stroke();
 
-        if (rigIconRef.current) {
-          ctx.globalAlpha = curHoveredWater.valid ? 0.95 : 0.45;
+        ctx.globalAlpha = curHoveredWater.valid ? 0.95 : 0.45;
+        if (rigIconRef.current && rigIconRef.current.complete && rigIconRef.current.naturalWidth > 0) {
           ctx.drawImage(rigIconRef.current, pt.x - 9, pt.y - 9, 18, 18);
-          ctx.globalAlpha = 1;
+        } else {
+          drawOilRigGlyph(ctx, pt.x, pt.y, 18);
         }
+        ctx.globalAlpha = 1;
 
         ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
@@ -1346,7 +1400,11 @@ export function WorldMap2D({
             ctx.strokeStyle = member.color;
             ctx.lineWidth = 1.8;
             ctx.stroke();
-            if (rigIconRef.current) ctx.drawImage(rigIconRef.current, pt.x - 6, pt.y - 6, 12, 12);
+            if (rigIconRef.current && rigIconRef.current.complete && rigIconRef.current.naturalWidth > 0) {
+              ctx.drawImage(rigIconRef.current, pt.x - 6, pt.y - 6, 12, 12);
+            } else {
+              drawOilRigGlyph(ctx, pt.x, pt.y, 12);
+            }
             if (fLabels.rigs) {
               ctx.font = '600 9.5px "Plus Jakarta Sans", sans-serif';
               ctx.fillStyle = member.color;
@@ -1891,11 +1949,11 @@ export function WorldMap2D({
       />
 
       {/* Google Earth Style Navigation Controls (Bottom-Left) */}
-      <div className="absolute bottom-4 left-4 flex flex-col gap-1 bg-white/95 border border-slate-300 rounded-lg p-1.5 shadow-sm">
+      <div className="absolute bottom-3 left-3 sm:bottom-4 sm:left-4 flex flex-col gap-1 bg-white/95 border border-slate-300 rounded-xl p-1 sm:p-1.5 shadow-sm">
         <button
           type="button"
           onClick={() => zoomCenter(1.45)}
-          className="p-2 text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+          className="p-2.5 sm:p-2 text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
           title="Inzoomen (scrollwiel of dubbelklik)"
         >
           <Plus className="w-4 h-4" />
@@ -1959,16 +2017,16 @@ export function WorldMap2D({
       </div>
 
       {/* Atlas Cartouche + Map Legend + Coastal Build Toggle */}
-      <div className="absolute top-4 left-4 right-4 flex items-center justify-between gap-3 pointer-events-none">
-        <div className="flex items-center gap-2 pointer-events-auto flex-wrap">
+      <div className="absolute top-2.5 left-2.5 right-2.5 sm:top-4 sm:left-4 sm:right-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 pointer-events-none">
+        <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto overflow-x-auto no-scrollbar">
           <div
-            className="px-3 py-2 bg-slate-800/90 border border-slate-700 rounded-lg text-xs font-bold tracking-widest text-white shadow-sm whitespace-nowrap"
+            className="hidden sm:block px-3 py-2 bg-slate-800/90 border border-slate-700 rounded-lg text-xs font-bold tracking-widest text-white shadow-sm whitespace-nowrap shrink-0"
             style={{ fontFamily: 'var(--font-display)' }}
           >
             DE WERELD
           </div>
           <div
-            className="flex items-center gap-1 p-1 bg-white/95 border border-slate-300 rounded-xl shadow-sm"
+            className="flex items-center gap-1 p-1 bg-white/95 border border-slate-300 rounded-xl shadow-sm shrink-0"
             role="group"
             aria-label="Kaart centreren"
           >
@@ -1980,7 +2038,7 @@ export function WorldMap2D({
                   type="button"
                   onClick={() => handleSelectMapCenter(preset.id)}
                   title={`${preset.label} in het midden zetten`}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                  className={`px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-lg text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
                     active
                       ? 'bg-sky-500 text-white shadow-sm'
                       : 'text-slate-700 hover:bg-sky-50 hover:text-sky-800'
@@ -1991,17 +2049,17 @@ export function WorldMap2D({
               );
             })}
           </div>
-          <div className="hidden xl:flex items-center gap-2 px-3 py-2 bg-white/95 border border-slate-300 rounded-xl text-xs text-slate-700 shadow-sm">
+          <div className="hidden xl:flex items-center gap-2 px-3 py-2 bg-white/95 border border-slate-300 rounded-xl text-xs text-slate-700 shadow-sm shrink-0">
             <Compass className="w-3.5 h-3.5 text-amber-600" />
             <span>Sleep, scroll of dubbelklik</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 pointer-events-auto flex-wrap justify-end">
+        <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto overflow-x-auto no-scrollbar sm:flex-wrap sm:justify-end">
           <button
             type="button"
             onClick={onToggleRigBuildMode}
-            className={`px-3 py-2 rounded-xl border-b-2 text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer ${
+            className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border-b-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
               rigBuildMode
                 ? 'bg-emerald-500 text-slate-950 border-emerald-700'
                 : 'bg-white hover:bg-amber-50 text-slate-900 border-slate-300'
@@ -2015,11 +2073,12 @@ export function WorldMap2D({
             ) : (
               <>
                 <img
-                  src="./assets/aistudio/image_83e9bbb3.png"
+                  src={oilRigIconUrl}
                   alt=""
-                  className="w-4 h-4 object-contain mix-blend-multiply"
+                  className="w-4 h-4 object-contain"
                 />
-                <span>Boorplatform</span>
+                <span className="sm:hidden">Boor</span>
+                <span className="hidden sm:inline">Boorplatform</span>
               </>
             )}
           </button>
@@ -2027,7 +2086,7 @@ export function WorldMap2D({
           <button
             type="button"
             onClick={onToggleFuelBuildMode}
-            className={`px-3 py-2 rounded-xl border-b-2 text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer ${
+            className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border-b-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
               fuelBuildMode
                 ? 'bg-emerald-500 text-slate-950 border-emerald-700'
                 : 'bg-white hover:bg-sky-50 text-slate-900 border-slate-300'
@@ -2045,7 +2104,8 @@ export function WorldMap2D({
                   alt=""
                   className="w-4 h-4 object-contain"
                 />
-                <span>Fuel Station</span>
+                <span className="sm:hidden">Fuel</span>
+                <span className="hidden sm:inline">Fuel Station</span>
               </>
             )}
           </button>
@@ -2053,7 +2113,7 @@ export function WorldMap2D({
           <button
             type="button"
             onClick={onToggleCoastalBuildMode}
-            className={`px-3.5 py-2 rounded-xl border-b-2 text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer ${
+            className={`px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl border-b-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
               coastalBuildMode
                 ? 'bg-emerald-500 text-slate-950 border-emerald-700'
                 : 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-600'
@@ -2067,7 +2127,8 @@ export function WorldMap2D({
             ) : (
               <>
                 <Anchor className="w-3.5 h-3.5" />
-                <span>Kusthaven Bouwen</span>
+                <span className="sm:hidden">Kusthaven</span>
+                <span className="hidden sm:inline">Kusthaven Bouwen</span>
               </>
             )}
           </button>
@@ -2075,21 +2136,21 @@ export function WorldMap2D({
       </div>
 
       {coastalBuildMode && (
-        <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-emerald-50/95 border border-emerald-400 text-xs font-medium text-emerald-900 shadow-lg text-center max-w-md">
-          Beweeg langs een kustlijn <strong>aan water</strong> (niet langs een landgrens) tot het groene baken verschijnt en klik om daar uw eigen haven aan te leggen.
+        <div className="pointer-events-none absolute top-24 sm:top-16 left-1/2 -translate-x-1/2 px-3.5 sm:px-4 py-2 rounded-xl bg-emerald-50/95 border border-emerald-400 text-[11px] sm:text-xs font-medium text-emerald-900 shadow-lg text-center w-[calc(100%-24px)] sm:w-auto sm:max-w-md">
+          Beweeg langs een kustlijn <strong>aan water</strong> (niet langs een landgrens) tot het groene baken verschijnt en tik om daar uw eigen haven aan te leggen.
         </div>
       )}
 
       {rigBuildMode && (
-        <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-amber-50/95 border border-amber-400 text-xs font-medium text-amber-950 shadow-lg text-center max-w-md">
-          Klik op <strong>open water</strong> om uw eigen boorplatform te bouwen (€
+        <div className="pointer-events-none absolute top-24 sm:top-16 left-1/2 -translate-x-1/2 px-3.5 sm:px-4 py-2 rounded-xl bg-amber-50/95 border border-amber-400 text-[11px] sm:text-xs font-medium text-amber-950 shadow-lg text-center w-[calc(100%-24px)] sm:w-auto sm:max-w-md">
+          Tik op <strong>open water</strong> om uw eigen boorplatform te bouwen (€
           {OIL_RIG_BUILD_COST.toLocaleString('nl-NL')}). Niet toegestaan op land.
         </div>
       )}
 
       {fuelBuildMode && (
-        <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-sky-50/95 border border-sky-400 text-xs font-medium text-sky-950 shadow-lg text-center max-w-md">
-          Klik op het <strong>land direct aan het water</strong> om uw eigen Fuel Station te bouwen (€
+        <div className="pointer-events-none absolute top-24 sm:top-16 left-1/2 -translate-x-1/2 px-3.5 sm:px-4 py-2 rounded-xl bg-sky-50/95 border border-sky-400 text-[11px] sm:text-xs font-medium text-sky-950 shadow-lg text-center w-[calc(100%-24px)] sm:w-auto sm:max-w-md">
+          Tik op het <strong>land direct aan het water</strong> om uw eigen Fuel Station te bouwen (€
           {FUEL_STATION_BUILD_COST.toLocaleString('nl-NL')}).
         </div>
       )}
@@ -2097,9 +2158,9 @@ export function WorldMap2D({
       {/* Port Hover Tooltip */}
       {hoveredPort && (
         <div
-          className="pointer-events-none absolute z-20 px-3 py-2 rounded-xl bg-white/95 border border-slate-300 text-xs shadow-lg max-w-xs"
+          className="pointer-events-none absolute z-20 px-3 py-2 rounded-xl bg-white/95 border border-slate-300 text-xs shadow-lg max-w-[calc(100vw-24px)] sm:max-w-xs"
           style={{
-            left: Math.min(hoveredPort.x + 14, (containerRef.current?.clientWidth || 600) - 260),
+            left: Math.max(8, Math.min(hoveredPort.x + 14, (containerRef.current?.clientWidth || 600) - 240)),
             top: Math.max(12, hoveredPort.y - 55),
           }}
         >
@@ -2129,17 +2190,17 @@ export function WorldMap2D({
       {/* Oil Rig Hover Tooltip */}
       {hoveredRig && (
         <div
-          className="pointer-events-none absolute z-20 px-3 py-2 rounded-xl bg-white/95 border border-amber-300 text-xs shadow-lg max-w-xs"
+          className="pointer-events-none absolute z-20 px-3 py-2 rounded-xl bg-white/95 border border-amber-300 text-xs shadow-lg max-w-[calc(100vw-24px)] sm:max-w-xs"
           style={{
-            left: Math.min(hoveredRig.x + 14, (containerRef.current?.clientWidth || 600) - 260),
+            left: Math.max(8, Math.min(hoveredRig.x + 14, (containerRef.current?.clientWidth || 600) - 240)),
             top: Math.max(12, hoveredRig.y - 62),
           }}
         >
           <div className="flex items-center gap-1.5 font-bold text-slate-900">
             <img
-              src="./assets/aistudio/image_83e9bbb3.png"
+              src={oilRigIconUrl}
               alt=""
-              className="w-4 h-4 object-contain mix-blend-multiply"
+              className="w-4 h-4 object-contain"
             />
             <span>
               {hoveredRig.rig.name} {hoveredRig.rig.isCustom ? '(Eigen)' : '(Publiek)'}
@@ -2171,9 +2232,9 @@ export function WorldMap2D({
       {/* Fuel Station Hover Tooltip */}
       {hoveredFuel && (
         <div
-          className="pointer-events-none absolute z-20 px-3 py-2 rounded-xl bg-white/95 border border-sky-300 text-xs shadow-lg max-w-xs"
+          className="pointer-events-none absolute z-20 px-3 py-2 rounded-xl bg-white/95 border border-sky-300 text-xs shadow-lg max-w-[calc(100vw-24px)] sm:max-w-xs"
           style={{
-            left: Math.min(hoveredFuel.x + 14, (containerRef.current?.clientWidth || 600) - 260),
+            left: Math.max(8, Math.min(hoveredFuel.x + 14, (containerRef.current?.clientWidth || 600) - 240)),
             top: Math.max(12, hoveredFuel.y - 60),
           }}
         >

@@ -7,9 +7,10 @@ import {
   type FuelStation,
   getContainerSlotCost,
   getContainerSlotsBatchCost,
-  getFleetSizeCounts,
   getAllPorts,
   getLocationById,
+  getPortLigplaatsCounts,
+  getPortLigplaatsen,
   getShipFuelPerDay,
   getShipFuelPerKm,
   getShipMaxContainers,
@@ -20,6 +21,7 @@ import {
   getShipTankCapacity,
   getShipTotalGuards,
   getUpgradeCost,
+  hasFreeLigplaatsAtPort,
   NM_TO_KM,
   type OilRig,
   PlayerShip,
@@ -32,10 +34,10 @@ import {
   type ShipSizeCategory,
   ShipZoneId,
   STANDPLAATS_SPECS,
-  type StandplaatsenPool,
   UpgradeType,
 } from '../shared/maritime';
 import { ShipImage } from './ShipImage';
+import bannerShipyardImg from '../assets/images/banner_shipyard_dock_1798100431676.jpg';
 
 interface ShipyardModalProps {
   balance: number;
@@ -44,14 +46,13 @@ interface ShipyardModalProps {
   customPorts: PortCity[];
   customRigs: OilRig[];
   customFuelStations: FuelStation[];
-  standplaatsen: StandplaatsenPool;
   initialTab?: 'buy' | 'upgrade';
   initialShipId?: string | null;
   onClose: () => void;
   onBuyShip: (classId: ShipClassId, shipName: string, portId: string) => Promise<void>;
   onSellShip: (shipId: string) => Promise<void>;
   onRenameShip: (shipId: string, newName: string) => Promise<void>;
-  onBuyStandplaats: (size: ShipSizeCategory) => Promise<void>;
+  onBuyStandplaats: (portId: string, size: ShipSizeCategory) => Promise<void>;
   onUpgradeShip: (shipId: string, upgradeType: UpgradeType, amount?: number) => Promise<void>;
   onUpdateSecurityZones: (shipId: string, zones: Record<ShipZoneId, number>) => Promise<void>;
 }
@@ -89,7 +90,6 @@ export function ShipyardModal({
   customPorts,
   customRigs,
   customFuelStations,
-  standplaatsen,
   initialTab = 'buy',
   initialShipId,
   onClose,
@@ -112,8 +112,14 @@ export function ShipyardModal({
   const [busy, setBusy] = useState(false);
 
   const effectivePortId = builtPorts[selectedPortId] ? selectedPortId : builtPortList[0]?.id || '';
+  const deliveryBuiltPort = effectivePortId ? builtPorts[effectivePortId] : undefined;
+  const deliveryPortName =
+    builtPortList.find((p) => p.id === effectivePortId)?.name || 'deze haven';
+  const portLigplaatsen = getPortLigplaatsen(deliveryBuiltPort);
+  const portLigplaatsenUsed = effectivePortId
+    ? getPortLigplaatsCounts(effectivePortId, ships)
+    : { small: 0, medium: 0, large: 0 };
   const activeShip = ships.find((s) => s.id === selectedShipId) || ships[0];
-  const fleetCounts = getFleetSizeCounts(ships);
 
   const handleBuy = async (classId: ShipClassId) => {
     if (!effectivePortId) return;
@@ -137,9 +143,10 @@ export function ShipyardModal({
   };
 
   const handleBuySlot = async (size: ShipSizeCategory) => {
+    if (!effectivePortId) return;
     setBusy(true);
     try {
-      await onBuyStandplaats(size);
+      await onBuyStandplaats(effectivePortId, size);
     } finally {
       setBusy(false);
     }
@@ -172,61 +179,69 @@ export function ShipyardModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl max-h-[90vh] bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-700 rounded-xl flex flex-col overflow-hidden shadow-2xl">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Ship className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-            <h2
-              className="text-xl font-bold text-slate-900 dark:text-white tracking-wide"
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              SCHEEPSWERF &amp; STANDPLAATSEN
-            </h2>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-              Saldo:{' '}
-              <span className="text-emerald-600 dark:text-emerald-400 font-semibold font-mono">
-                {formatEur(balance)}
-              </span>
+    <div className="fixed inset-0 z-50 bg-sky-950/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div className="modal-pop w-full max-w-5xl max-h-[90vh] bg-[#fffef9] dark:bg-[#11243a] border-2 border-sky-300 dark:border-sky-600/50 rounded-[28px] flex flex-col overflow-hidden shadow-[0_20px_50px_rgba(14,74,116,0.28)]">
+        {/* Illustrated Shipyard Header */}
+        <div className="relative shrink-0 overflow-hidden bg-sky-600">
+          <img
+            src={bannerShipyardImg}
+            alt="Vrolijke scheepswerf met kranen en vrachtschip"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover object-center"
+          />
+          <div className="game-banner-scrim relative px-6 py-5 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-sky-400 border-b-4 border-sky-600 flex items-center justify-center shadow-md shrink-0">
+                <Ship className="w-5 h-5 text-slate-950" />
+              </div>
+              <div>
+                <h2
+                  className="text-xl sm:text-2xl font-bold text-white leading-tight drop-shadow"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  Scheepswerf &amp; Vloot
+                </h2>
+                <p className="text-xs font-bold text-sky-100 mt-0.5 tabular-nums">
+                  Saldo: {formatEur(balance)} · {ships.length} {ships.length === 1 ? 'schip' : 'schepen'} in de vaart
+                </p>
+              </div>
             </div>
+
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+              className="playful-btn p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
+              aria-label="Sluiten"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Sub-nav Tabs */}
-        <div className="px-6 py-3 border-b border-slate-200 dark:border-slate-800/80 flex items-center justify-between gap-4 flex-wrap bg-slate-50 dark:bg-[#0b1622]">
-          <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-[#09131d] rounded-lg border border-slate-200 dark:border-slate-800">
+        {/* Playful Sub-nav Tabs */}
+        <div className="px-6 py-3 border-b-2 border-sky-100 dark:border-sky-800/80 flex items-center justify-between gap-4 flex-wrap bg-sky-50/70 dark:bg-[#0e2035]">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setTab('buy')}
-              className={`px-4 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`playful-btn px-4 py-2 text-xs font-extrabold rounded-2xl whitespace-nowrap cursor-pointer border-b-4 ${
                 tab === 'buy'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-sky-400 text-slate-950 border-sky-600 shadow-sm'
+                  : 'bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-200 border-sky-200 dark:border-sky-800'
               }`}
             >
-              Nieuw Schip Kopen
+              Nieuw schip kopen
             </button>
             <button
               type="button"
               onClick={() => setTab('upgrade')}
-              className={`px-4 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              className={`playful-btn px-4 py-2 text-xs font-extrabold rounded-2xl whitespace-nowrap cursor-pointer border-b-4 ${
                 tab === 'upgrade'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  ? 'bg-amber-400 text-slate-950 border-amber-600 shadow-sm'
+                  : 'bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-200 border-sky-200 dark:border-sky-800'
               }`}
             >
-              Containers &amp; Upgrades ({ships.length})
+              Upgrades &amp; Naam ({ships.length})
             </button>
           </div>
 
@@ -264,24 +279,24 @@ export function ShipyardModal({
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
           {tab === 'buy' ? (
             <>
-              {/* Standplaatsen Pool Bar */}
+              {/* Per-Haven Ligplaatsen Bar */}
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 space-y-3">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
                     <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
-                      Standplaatsen per Scheepssoort (niet gekoppeld aan een specifiek schip)
+                      Ligplaatsen in {deliveryBuiltPort ? deliveryPortName : 'gekozen haven'}
                     </h3>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Elke standplaats biedt ruimte voor 1 vrachtschip van die soort en is vrij herbruikbaar.
+                      Ligplaatsen horen per haven. Kies bovenaan de afleverhaven om ligplaatsen te bekijken of bij te kopen.
                     </p>
                   </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 tabular-nums">
                   {(['small', 'medium', 'large'] as ShipSizeCategory[]).map((sz) => {
                     const spec = STANDPLAATS_SPECS[sz];
-                    const used = fleetCounts[sz];
-                    const cap = standplaatsen[sz] ?? 0;
-                    const canAffordSlot = balance >= spec.cost;
+                    const used = portLigplaatsenUsed[sz];
+                    const cap = portLigplaatsen[sz];
+                    const canAffordSlot = balance >= spec.cost && Boolean(deliveryBuiltPort);
                     return (
                       <div
                         key={sz}
@@ -315,11 +330,9 @@ export function ShipyardModal({
                 {(Object.keys(SHIP_CLASSES) as ShipClassId[]).map((cid) => {
                   const spec = SHIP_CLASSES[cid];
                   const size = shipClassToSize(cid);
-                  const usedSlots = fleetCounts[size];
-                  const totalSlots = standplaatsen[size] ?? 0;
-                  const hasSlot = usedSlots < totalSlots;
-                  const canAfford = balance >= spec.price;
                   const deliveryBuilt = effectivePortId ? builtPorts[effectivePortId] : undefined;
+                  const hasSlot = hasFreeLigplaatsAtPort(deliveryBuilt, ships, cid);
+                  const canAfford = balance >= spec.price;
                   const portFits = deliveryBuilt ? canPortHandleShip(deliveryBuilt, cid) : false;
                   const sizeLabel = getShipSizeLabel(size);
 
@@ -366,7 +379,7 @@ export function ShipyardModal({
                           </div>
                           <div>
                             <span className="text-slate-500 dark:text-slate-400">
-                              Standplaatsen ({sizeLabel})
+                              Ligplaatsen ({sizeLabel})
                             </span>
                             <div
                               className={`font-semibold font-mono ${
@@ -375,7 +388,7 @@ export function ShipyardModal({
                                   : 'text-rose-600 dark:text-rose-400'
                               }`}
                             >
-                              {usedSlots} / {totalSlots} bezet
+                              {portLigplaatsenUsed[size]} / {portLigplaatsen[size]} bezet
                             </div>
                           </div>
                         </div>
@@ -398,7 +411,7 @@ export function ShipyardModal({
                             {!deliveryBuilt
                               ? 'Bouw eerst een haven'
                               : !hasSlot
-                                ? 'Koop eerst standplaats'
+                                ? `Geen ligplaats in ${deliveryPortName}`
                                 : !portFits
                                   ? 'Haven te klein'
                                   : canAfford

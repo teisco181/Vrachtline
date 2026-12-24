@@ -28,7 +28,6 @@ export function PartyModal({
   const [openParties, setOpenParties] = useState<PartySummary[]>([]);
   const [partyName, setPartyName] = useState('');
   const [partyMode, setPartyMode] = useState<PartyMode>('fresh_start');
-  const [timeScale, setTimeScale] = useState<number>(60);
   const [joinCode, setJoinCode] = useState('');
   const [chatText, setChatText] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -72,7 +71,7 @@ export function PartyModal({
         const res = localGameAction(currentUserId, '/api/party/create', {
           name: partyName,
           mode: partyMode,
-          timeScale,
+          timeScale: 1,
         });
         if (!res.ok) setError(res.data.error || 'Aanmaken mislukt.');
         else onPartyUpdated(res.data);
@@ -81,7 +80,7 @@ export function PartyModal({
       const res = await fetch('/api/party/create', {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ name: partyName, mode: partyMode, timeScale }),
+        body: JSON.stringify({ name: partyName, mode: partyMode, timeScale: 1 }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -121,14 +120,14 @@ export function PartyModal({
     }
   };
 
-  const handleChangeHostMode = async (newMode: PartyMode, newScale: number) => {
+  const handleChangeHostMode = async (newMode: PartyMode) => {
     setError(null);
     setBusy(true);
     try {
       if (isLocalMode) {
         const res = localGameAction(currentUserId, '/api/party/settings', {
           mode: newMode,
-          timeScale: newScale,
+          timeScale: 1,
         });
         if (!res.ok) setError(res.data.error || 'Wijzigen mislukt.');
         else onPartyUpdated(res.data);
@@ -137,7 +136,7 @@ export function PartyModal({
       const res = await fetch('/api/party/settings', {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ mode: newMode, timeScale: newScale }),
+        body: JSON.stringify({ mode: newMode, timeScale: 1 }),
       });
       const data = await res.json();
       if (!res.ok) setError(data.error || 'Wijzigen mislukt.');
@@ -186,30 +185,40 @@ export function PartyModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-black/75 flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl max-h-[90vh] bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-700 rounded-xl flex flex-col overflow-hidden shadow-2xl">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+    <div className="fixed inset-0 z-50 bg-sky-950/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div className="modal-pop w-full max-w-4xl max-h-[90vh] bg-[#fffef9] dark:bg-[#11243a] border-2 border-pink-300 dark:border-pink-600/50 rounded-[28px] flex flex-col overflow-hidden shadow-[0_20px_50px_rgba(14,74,116,0.28)]">
+        <div className="px-6 py-5 bg-gradient-to-r from-pink-500 via-fuchsia-500 to-violet-500 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <Users className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-            <h2
-              className="text-xl font-bold text-slate-900 dark:text-white tracking-wide"
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              {party ? `MULTIPLAYER PARTY · ${party.name}` : 'MULTIPLAYER PARTY LOBBY'}
-            </h2>
+            <div className="w-11 h-11 rounded-2xl bg-white/95 border-b-4 border-pink-200 flex items-center justify-center shadow-sm shrink-0">
+              <Users className="w-5 h-5 text-pink-600" />
+            </div>
+            <div>
+              <h2
+                className="text-xl sm:text-2xl font-bold text-white leading-tight drop-shadow"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                {party ? `Party · ${party.name}` : 'Samen Spelen · Party'}
+              </h2>
+              <p className="text-xs font-bold text-pink-50 mt-0.5">
+                {party
+                  ? `Code: ${party.code} · ${party.memberCount} spelers`
+                  : 'Start een groep met vrienden of sluit aan met een code'}
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+            className="playful-btn p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
+            aria-label="Sluiten"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {error && (
-            <div className="p-3 rounded-lg bg-rose-50 dark:bg-red-950/60 border border-rose-300 dark:border-red-700 text-xs text-rose-800 dark:text-red-200">
+            <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border-2 border-rose-300 dark:border-rose-700 text-xs font-bold text-rose-800 dark:text-rose-200">
               {error}
             </div>
           )}
@@ -278,22 +287,6 @@ export function PartyModal({
                       </div>
                     </button>
                   </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    Partysnelheid
-                  </label>
-                  <select
-                    value={timeScale}
-                    onChange={(e) => setTimeScale(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-xs bg-white dark:bg-[#09131d] border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
-                  >
-                    <option value={1}>1x Real-Time (Echte uren, max 36u)</option>
-                    <option value={60}>60x (1 minuut = 1 vaaruur)</option>
-                    <option value={600}>600x (6 seconden = 1 vaaruur)</option>
-                    <option value={1800}>1800x (2 seconden = 1 vaaruur)</option>
-                  </select>
                 </div>
 
                 <button
@@ -426,7 +419,7 @@ export function PartyModal({
                     </span>{' '}
                     · Snelheid:{' '}
                     <span className="font-mono text-slate-800 dark:text-slate-200">
-                      {party.timeScale}x
+                      1x
                     </span>
                   </div>
                 </div>
@@ -438,25 +431,12 @@ export function PartyModal({
                         value={party.mode}
                         disabled={busy}
                         onChange={(e) =>
-                          handleChangeHostMode(e.target.value as PartyMode, party.timeScale)
+                          handleChangeHostMode(e.target.value as PartyMode)
                         }
                         className="px-3 py-1.5 text-xs bg-white dark:bg-[#09131d] border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                       >
                         <option value="fresh_start">Host-regel: Iedereen bij nul</option>
                         <option value="keep_fleet">Host-regel: Eigen vloot behouden</option>
-                      </select>
-                      <select
-                        value={party.timeScale}
-                        disabled={busy}
-                        onChange={(e) =>
-                          handleChangeHostMode(party.mode, Number(e.target.value))
-                        }
-                        className="px-3 py-1.5 text-xs bg-white dark:bg-[#09131d] border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
-                      >
-                        <option value={1}>1x Real-Time</option>
-                        <option value={60}>60x</option>
-                        <option value={600}>600x</option>
-                        <option value={1800}>1800x</option>
                       </select>
                     </div>
                   )}

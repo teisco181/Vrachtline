@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import oilRigIconUrl from './assets/oil_rig_icon.svg';
 import {
   Anchor,
+  BookOpen,
   Check,
-  Clock,
   Coins,
   Compass,
   LogOut,
+  Map as MapIcon,
   Moon,
   Pencil,
   ScrollText,
@@ -25,10 +27,13 @@ import {
   formatDurationHours,
   formatEur,
   FUEL_STATION_BUILD_COST,
-  getFleetSizeCounts,
   getLocationById,
   getShipMaxContainers,
   getShipTankCapacity,
+  getTotalCompanyLigplaatsen,
+  getTotalUsedLigplaatsen,
+  hasFreeLigplaatsAtPort,
+  isShipParkedInStation,
   MAP_REFUEL_PRICE_PER_LITER,
   OIL_RIG_BUILD_COST,
   OIL_RIG_OIL_BUY_PRICE_PER_CONTAINER,
@@ -50,12 +55,26 @@ import {
 import { AuthScreen } from './components/AuthScreen';
 import { WorldMap2D } from './components/WorldMap2D';
 import { RoutePlannerPanel } from './components/RoutePlannerPanel';
-import { ShipyardModal } from './components/ShipyardModal';
 import { PirateDefenseModal } from './components/PirateDefenseModal';
-import { PartyModal } from './components/PartyModal';
-import { PortManagerModal } from './components/PortManagerModal';
-import { DailyMarketModal } from './components/DailyMarketModal';
-import { SettingsModal } from './components/SettingsModal';
+
+const ShipyardModal = lazy(() =>
+  import('./components/ShipyardModal').then((m) => ({ default: m.ShipyardModal }))
+);
+const PartyModal = lazy(() =>
+  import('./components/PartyModal').then((m) => ({ default: m.PartyModal }))
+);
+const PortManagerModal = lazy(() =>
+  import('./components/PortManagerModal').then((m) => ({ default: m.PortManagerModal }))
+);
+const DailyMarketModal = lazy(() =>
+  import('./components/DailyMarketModal').then((m) => ({ default: m.DailyMarketModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const TutorialModal = lazy(() =>
+  import('./components/TutorialModal').then((m) => ({ default: m.TutorialModal }))
+);
 import {
   loadMapLabelSettings,
   type MapLabelSettings,
@@ -64,6 +83,7 @@ import {
 import { getGameDayNumber } from './shared/dailyMarket';
 import {
   getLocalActiveSession,
+  localDeleteAccount,
   localGameAction,
   localLogout,
   tickLocalSimulation,
@@ -155,6 +175,7 @@ export default function App() {
   );
   const [previewWaypoints, setPreviewWaypoints] = useState<[number, number][] | null>(null);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(initialUi.current.sidebarTab);
+  const [mobilePane, setMobilePane] = useState<'map' | 'panel'>('map');
 
   const [shipyardState, setShipyardState] = useState<{
     open: boolean;
@@ -169,6 +190,7 @@ export default function App() {
   const [partyModalOpen, setPartyModalOpen] = useState(initialUi.current.partyModalOpen);
   const [dailyMarketOpen, setDailyMarketOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
   const [renamingShipId, setRenamingShipId] = useState<string | null>(null);
   const [renameShipDraft, setRenameShipDraft] = useState('');
   const [labelSettings, setLabelSettings] = useState<MapLabelSettings>(() =>
@@ -193,12 +215,14 @@ export default function App() {
   const [fuelName, setFuelName] = useState('');
   const [fuelBusy, setFuelBusy] = useState(false);
   const [toastError, setToastError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('login');
   const [isLocalMode, setIsLocalMode] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     try {
-      return localStorage.getItem('vrachtline_theme') === 'light' ? 'light' : 'dark';
+      return localStorage.getItem('vrachtline_theme') === 'dark' ? 'dark' : 'light';
     } catch {
-      return 'dark';
+      return 'light';
     }
   });
 
@@ -298,11 +322,24 @@ export default function App() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
+  const toastTimerRef = useRef<number | null>(null);
   const showError = useCallback((msg: string) => {
     setToastError(msg);
-    setTimeout(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
       setToastError((curr) => (curr === msg ? null : curr));
+      toastTimerRef.current = null;
     }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   // Ensure selectedShipId always points to a valid ship
@@ -324,15 +361,30 @@ export default function App() {
     }
 
     if (isLocalMode) {
-      const timer = window.setInterval(() => {
+      const syncNow = () => {
         const res = tickLocalSimulation(user.id);
         if (res) {
           setCompany({ ...res.company });
           setParty(res.party);
           setPortMarkets([...res.portMarkets]);
         }
-      }, 1000);
-      return () => clearInterval(timer);
+      };
+
+      const onVisibilityOrFocus = () => {
+        syncNow();
+      };
+
+      syncNow();
+      const timer = window.setInterval(syncNow, 1000);
+      window.addEventListener('visibilitychange', onVisibilityOrFocus);
+      window.addEventListener('focus', onVisibilityOrFocus);
+      window.addEventListener('pagehide', onVisibilityOrFocus);
+      return () => {
+        clearInterval(timer);
+        window.removeEventListener('visibilitychange', onVisibilityOrFocus);
+        window.removeEventListener('focus', onVisibilityOrFocus);
+        window.removeEventListener('pagehide', onVisibilityOrFocus);
+      };
     }
 
     let closedByUser = false;
@@ -367,10 +419,25 @@ export default function App() {
       };
     };
 
+    const onServerResume = () => {
+      if (document.visibilityState === 'hidden') return;
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'auth', token }));
+      } else if (!closedByUser) {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        connect();
+      }
+    };
+
     connect();
+    window.addEventListener('visibilitychange', onServerResume);
+    window.addEventListener('focus', onServerResume);
 
     return () => {
       closedByUser = true;
+      window.removeEventListener('visibilitychange', onServerResume);
+      window.removeEventListener('focus', onServerResume);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRef.current) wsRef.current.close();
     };
@@ -416,14 +483,6 @@ export default function App() {
     [token, user, isLocalMode, showError]
   );
 
-  const handleSpeedChange = async (speed: number) => {
-    try {
-      await apiPost('/api/game/speed', { timeScale: speed });
-    } catch {
-      // handled in apiPost
-    }
-  };
-
   const handleBuyShip = async (classId: ShipClassId, shipName: string, portId: string) => {
     const data = await apiPost('/api/game/ship/buy', { classId, shipName, portId });
     if (data?.ship?.id) {
@@ -439,8 +498,12 @@ export default function App() {
     await apiPost('/api/game/ship/rename', { shipId, name });
   };
 
-  const handleBuyStandplaats = async (size: ShipSizeCategory) => {
-    await apiPost('/api/game/standplaats/buy', { size });
+  const handleBuyStandplaats = async (portId: string, size: ShipSizeCategory) => {
+    await apiPost('/api/game/standplaats/buy', { portId, size });
+  };
+
+  const handleMoveToLigplaats = async (shipId: string) => {
+    await apiPost('/api/game/ship/move-to-ligplaats', { shipId });
   };
 
   const handleUpgradeShip = async (shipId: string, upgradeType: UpgradeType, amount?: number) => {
@@ -477,12 +540,14 @@ export default function App() {
   const handleStartVoyage = async (
     shipId: string,
     destinationPortId: string,
-    selectedOfferIds: string[]
+    selectedOfferIds: string[],
+    afterUnloadAction: 'ligplaats' | 'stay_station' = 'ligplaats'
   ) => {
     await apiPost('/api/game/voyage/start', {
       shipId,
       destinationPortId,
       selectedOfferIds,
+      afterUnloadAction,
     });
     setPreviewWaypoints(null);
   };
@@ -621,7 +686,12 @@ export default function App() {
       <AuthScreen
         theme={theme}
         onToggleTheme={toggleTheme}
+        initialMode={authInitialMode}
+        notice={authNotice}
+        onDismissNotice={() => setAuthNotice(null)}
         onAuthenticated={(payload) => {
+          setAuthNotice(null);
+          setAuthInitialMode('login');
           setIsLocalMode(Boolean(payload.isLocalMode));
           setToken(payload.token);
           setUser(payload.user);
@@ -637,65 +707,117 @@ export default function App() {
   const activePirateShipIds = company.activeEvents
     .filter((e) => e.type === 'pirate_attack')
     .map((e) => e.shipId);
-  const currentTimeScale = party ? party.timeScale : company.timeScale;
-  const canAdjustSpeed = !party || party.hostUserId === user.id;
 
   return (
-    <div className="h-screen w-full flex flex-col bg-[#f4f7fa] dark:bg-[#09131d] text-slate-900 dark:text-slate-100 overflow-hidden transition-colors">
-      {/* Playful Maritime Command Header */}
-      <header className="w-full h-15 px-5 border-b-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d1a26] flex items-center justify-between gap-4 shrink-0">
-        {/* Zone 1: Playful Brand Crest */}
-        <button
-          type="button"
-          onClick={() => setSidebarTab('route')}
-          className="flex items-center gap-2.5 shrink-0 cursor-pointer group"
-        >
-          <div className="w-9 h-9 rounded-xl bg-amber-400 border-b-2 border-amber-600 flex items-center justify-center shadow-sm group-hover:-rotate-6 transition-transform">
-            <Anchor className="w-5 h-5 text-slate-950" />
-          </div>
-          <div className="text-left">
-            <div
-              className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white leading-none"
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              VRACHTLINE
-            </div>
-            <div className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 mt-0.5">
-              Rederij Command
-            </div>
-          </div>
-        </button>
-
-        {/* Zone 2: Playful Tactile Nav Pills */}
-        <nav className="flex items-center gap-2 overflow-x-auto py-1">
+    <div className="h-[100dvh] w-full flex flex-col bg-[#e8f4fb] dark:bg-[#0d1c2e] text-slate-900 dark:text-sky-50 overflow-hidden transition-colors">
+      {/* Playful Harbor Game Header (2 rows on phone, 1 row on desktop) */}
+      <header className="w-full px-3 sm:px-5 py-2 border-b-2 border-sky-200 dark:border-sky-800/80 bg-white/95 dark:bg-[#11243a]/95 backdrop-blur-sm flex flex-col lg:flex-row lg:items-center justify-between gap-2 lg:gap-3 shrink-0 shadow-[0_4px_16px_rgba(14,74,116,0.08)]">
+        {/* Top Row on mobile (Crest + quick Theme + Logout) */}
+        <div className="flex items-center justify-between gap-2 lg:shrink-0">
           <button
             type="button"
-            onClick={() => setSidebarTab('route')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all active:translate-y-[1px] cursor-pointer ${
+            onClick={() => {
+              setSidebarTab('route');
+              setMobilePane('map');
+            }}
+            className="flex items-center gap-2 shrink-0 cursor-pointer group"
+          >
+            <div className="w-9 h-9 lg:w-10 lg:h-10 rounded-2xl bg-amber-400 border-b-4 border-amber-600 flex items-center justify-center shadow-sm group-hover:-rotate-6 transition-transform">
+              <Anchor className="w-4 h-4 lg:w-5 lg:h-5 text-slate-950" />
+            </div>
+            <span
+              className="text-xl lg:text-2xl font-bold tracking-tight text-sky-950 dark:text-white leading-none whitespace-nowrap"
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              Vrachtline
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1.5 lg:hidden shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="playful-btn p-2 rounded-xl border-2 border-sky-200 dark:border-sky-700 border-b-4 border-b-sky-300 dark:border-b-sky-900 bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-100 cursor-pointer"
+              aria-label="Thema wisselen"
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4 text-indigo-500" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (isLocalMode) {
+                  localLogout();
+                } else {
+                  fetch('/api/auth/logout', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {
+                      'X-Requested-With': 'XMLHttpRequest',
+                      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                    },
+                  }).catch(() => {});
+                }
+                try {
+                  localStorage.removeItem(UI_STATE_KEY);
+                } catch {
+                  // ignore storage errors
+                }
+                setToken(null);
+                setUser(null);
+                setCompany(null);
+                setParty(null);
+                setSidebarTab('route');
+                setMobilePane('map');
+                setShipyardState({ open: false, tab: 'buy', shipId: null });
+                setPortModalState({ open: false, portId: null, section: 'ports' });
+                setPartyModalOpen(false);
+              }}
+              className="playful-btn px-2.5 py-2 text-xs font-extrabold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border-b-4 border-rose-200 dark:border-rose-800 rounded-xl flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Uitloggen"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Uitloggen</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Zone 2: Chunky Colorful Game Menu Buttons */}
+        <nav className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5 lg:py-1 -mx-1 px-1">
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarTab('route');
+              setMobilePane('panel');
+            }}
+            className={`playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border-b-4 ${
               sidebarTab === 'route'
-                ? 'bg-amber-400 text-slate-950 border-b-2 border-amber-600 shadow-sm'
-                : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-amber-100 dark:hover:bg-slate-700'
+                ? 'bg-amber-400 text-slate-950 border-amber-600 shadow-sm'
+                : 'bg-amber-50 dark:bg-[#17304c] text-amber-900 dark:text-amber-200 border-amber-200 dark:border-sky-800 hover:bg-amber-100 dark:hover:bg-[#1e3e61]'
             }`}
           >
-            <Compass className="w-3.5 h-3.5" />
-            <span>Routeplanner</span>
+            <Compass className="w-4 h-4" />
+            <span>Route</span>
           </button>
           <button
             type="button"
             onClick={() =>
               setPortModalState({ open: true, portId: selectedPortId, section: 'ports' })
             }
-            className="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 border border-emerald-200 dark:border-emerald-500/30 transition-all active:translate-y-[1px] cursor-pointer"
+            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-emerald-400 hover:bg-emerald-300 text-slate-950 border-b-4 border-emerald-600 shadow-sm cursor-pointer"
           >
-            <Anchor className="w-3.5 h-3.5" />
+            <Anchor className="w-4 h-4" />
             <span>Havens ({Object.keys(company.ports || {}).length})</span>
           </button>
           <button
             type="button"
             onClick={() => setDailyMarketOpen(true)}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/25 border border-violet-200 dark:border-violet-500/30 transition-all active:translate-y-[1px] cursor-pointer"
+            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-orange-400 hover:bg-orange-300 text-slate-950 border-b-4 border-orange-600 shadow-sm cursor-pointer"
           >
-            <TrendingUp className="w-3.5 h-3.5" />
+            <TrendingUp className="w-4 h-4" />
             <span>Dagmarkt</span>
           </button>
           <button
@@ -703,35 +825,44 @@ export default function App() {
             onClick={() =>
               setShipyardState({ open: true, tab: 'buy', shipId: selectedShip?.id || null })
             }
-            className="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/25 border border-sky-200 dark:border-sky-500/30 transition-all active:translate-y-[1px] cursor-pointer"
+            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-sky-400 hover:bg-sky-300 text-slate-950 border-b-4 border-sky-600 shadow-sm cursor-pointer"
           >
-            <Ship className="w-3.5 h-3.5" />
+            <Ship className="w-4 h-4" />
             <span>Scheepswerf</span>
           </button>
           <button
             type="button"
             onClick={() => setPartyModalOpen(true)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-all active:translate-y-[1px] cursor-pointer ${
+            className={`playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-4 shadow-sm cursor-pointer ${
               party
-                ? 'bg-emerald-400 text-slate-950 border-emerald-600 border-b-2 shadow-sm'
-                : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'
+                ? 'bg-pink-400 hover:bg-pink-300 text-slate-950 border-pink-600'
+                : 'bg-violet-100 dark:bg-violet-500/20 text-violet-900 dark:text-violet-200 border-violet-300 dark:border-violet-700 hover:bg-violet-200 dark:hover:bg-violet-500/30'
             }`}
           >
-            <Users className="w-3.5 h-3.5" />
+            <Users className="w-4 h-4" />
             <span>{party ? `Party · ${party.code}` : 'Party'}</span>
           </button>
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-all active:translate-y-[1px] cursor-pointer"
+            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-sky-50 dark:bg-[#17304c] text-sky-900 dark:text-sky-100 border-b-4 border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-[#1e3e61] cursor-pointer"
           >
-            <Settings className="w-3.5 h-3.5" />
+            <Settings className="w-4 h-4" />
             <span>Instellingen</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTutorialOpen(true)}
+            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-teal-400 hover:bg-teal-300 text-slate-950 border-b-4 border-teal-600 shadow-sm cursor-pointer"
+            title="Open de rondleiding & uitleg (altijd opnieuw te bekijken)"
+          >
+            <BookOpen className="w-4 h-4" />
+            <span>Tutorial</span>
           </button>
         </nav>
 
-        {/* Zone 3: Exit Action */}
-        <div className="shrink-0">
+        {/* Zone 3: Desktop Logout */}
+        <div className="hidden lg:block shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -757,11 +888,12 @@ export default function App() {
               setCompany(null);
               setParty(null);
               setSidebarTab('route');
+              setMobilePane('map');
               setShipyardState({ open: false, tab: 'buy', shipId: null });
               setPortModalState({ open: false, portId: null, section: 'ports' });
               setPartyModalOpen(false);
             }}
-            className="px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-700 dark:hover:text-rose-300 border border-slate-200 dark:border-slate-700 rounded-xl flex items-center gap-1.5 transition-all active:translate-y-[1px] whitespace-nowrap shrink-0 cursor-pointer"
+            className="playful-btn px-3.5 py-2 text-xs font-extrabold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border-b-4 border-rose-200 dark:border-rose-800 rounded-2xl flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Uitloggen</span>
@@ -769,58 +901,56 @@ export default function App() {
         </div>
       </header>
 
-      {/* Playful KPI Command Strip */}
-      <div className="px-5 py-2 border-b border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-[#0b1622] flex items-center justify-between gap-3 flex-wrap shrink-0 text-xs tabular-nums">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="px-3 py-1 rounded-xl bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-700/80 font-extrabold text-slate-900 dark:text-white shadow-2xs">
+      {/* Playful Resource HUD Strip */}
+      <div className="px-3 sm:px-5 py-1.5 sm:py-2 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-r from-sky-100/80 via-white/80 to-amber-50/80 dark:from-[#0f2238] dark:via-[#10253d] dark:to-[#132940] flex items-center justify-between gap-2 shrink-0 text-[11px] sm:text-xs tabular-nums">
+        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0">
+          <span
+            className="font-bold text-xs sm:text-sm text-sky-950 dark:text-white pr-0.5 hidden sm:inline"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
             {company.companyName}
           </span>
-
-          <span className="px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 flex items-center gap-1.5">
-            <Coins className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <strong className="font-mono text-emerald-700 dark:text-emerald-300">
-              {formatEur(company.balance)}
-            </strong>
+          <span className="text-sky-300 dark:text-sky-700 hidden sm:inline" aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1 font-extrabold text-emerald-700 dark:text-emerald-300 shrink-0">
+            <Coins className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500" />
+            {formatEur(company.balance)}
           </span>
-
-          <span className="px-2.5 py-1 rounded-xl bg-sky-50 dark:bg-sky-500/15 border border-sky-200 dark:border-sky-500/30 flex items-center gap-1.5">
-            <Ship className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-            <strong className="font-mono text-sky-800 dark:text-sky-200">
-              {company.ships.length}/
-              {(company.standplaatsen?.small || 0) +
-                (company.standplaatsen?.medium || 0) +
-                (company.standplaatsen?.large || 0)}
-            </strong>
-            <span className="text-sky-700/80 dark:text-sky-300/80 font-medium">standplaatsen</span>
+          <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1 font-bold text-sky-800 dark:text-sky-200 shrink-0">
+            <Ship className="w-3.5 h-3.5 text-sky-500" />
+            {(() => {
+              const lpTot = getTotalCompanyLigplaatsen(company.ports || {});
+              return `${company.ships.length} ${company.ships.length === 1 ? 'schip' : 'schepen'} · ${lpTot.small + lpTot.medium + lpTot.large} ligpl.`;
+            })()}
           </span>
-
-          <span className="px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 flex items-center gap-1.5">
-            <Star className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
-            <strong className="font-mono text-amber-700 dark:text-amber-300">
-              {company.reputation}
-            </strong>
-            <span className="text-amber-700/80 dark:text-amber-300/80 font-medium">rep</span>
+          <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
+          <span className="inline-flex items-center gap-1 font-bold text-amber-700 dark:text-amber-300 shrink-0">
+            <Star className="w-3.5 h-3.5 text-amber-500" />
+            {company.reputation}
+            <span className="hidden sm:inline"> sterren</span>
           </span>
-
-          <span className="px-2.5 py-1 rounded-xl bg-violet-50 dark:bg-violet-500/15 border border-violet-200 dark:border-violet-500/30 text-violet-800 dark:text-violet-300 font-bold">
-            Speldag {getGameDayNumber(company.simElapsedHours || 0)}
+          <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
+          <span className="font-extrabold text-orange-700 dark:text-orange-300 shrink-0">
+            Dag {getGameDayNumber(company.simElapsedHours || 0)}
           </span>
-
-          <span className="px-2.5 py-1 rounded-xl bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 font-medium">
-            {party
-              ? `Party: ${party.name} (${party.mode === 'fresh_start' ? 'Start bij nul' : 'Eigen vloot'})`
-              : 'Solo Rederij'}
-          </span>
+          {party && (
+            <>
+              <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
+              <span className="font-bold text-pink-700 dark:text-pink-300 shrink-0">
+                Party: {party.name}
+              </span>
+            </>
+          )}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {company.activeEvents.length > 0 && (
             <button
               type="button"
               onClick={() => setActiveEventModal(company.activeEvents[0])}
-              className="px-3 py-1.5 bg-rose-500 hover:bg-rose-400 border-b-2 border-rose-700 text-white font-bold rounded-xl flex items-center gap-1.5 animate-pulse cursor-pointer"
+              className="playful-btn px-2.5 sm:px-3 py-1 sm:py-1.5 bg-rose-500 hover:bg-rose-400 border-b-4 border-rose-700 text-white font-extrabold rounded-2xl flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <ShieldAlert className="w-3.5 h-3.5" />
+              <ShieldAlert className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>
                 {company.activeEvents.length}{' '}
                 {company.activeEvents.length === 1 ? 'Alarm!' : 'Alarmen!'}
@@ -828,62 +958,35 @@ export default function App() {
             </button>
           )}
 
-          <div className="flex items-center gap-1.5 bg-white dark:bg-[#09131d] px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-800">
-            <Clock className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
-            <div className="flex items-center gap-1">
-              {[
-                { val: 1, label: '1x' },
-                { val: 60, label: '60x' },
-                { val: 600, label: '600x' },
-                { val: 1800, label: '1800x' },
-              ].map((s) => (
-                <button
-                  key={s.val}
-                  type="button"
-                  disabled={!canAdjustSpeed}
-                  onClick={() => handleSpeedChange(s.val)}
-                  className={`px-2 py-0.5 rounded-lg text-[11px] font-mono font-bold transition-all cursor-pointer ${
-                    currentTimeScale === s.val
-                      ? 'bg-amber-400 text-slate-950 border-b-2 border-amber-600'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40'
-                  }`}
-                  title={
-                    canAdjustSpeed
-                      ? 'Simulatiesnelheid aanpassen'
-                      : 'Alleen de party-host past de snelheid aan'
-                  }
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
           <button
             type="button"
             onClick={toggleTheme}
-            className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#09131d] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 text-[11px] font-bold transition-all active:translate-y-[1px] cursor-pointer whitespace-nowrap"
-            title={theme === 'dark' ? 'Schakel menu naar licht thema' : 'Schakel menu naar donker thema'}
+            className="playful-btn hidden lg:flex px-3 py-1.5 rounded-2xl border-2 border-sky-200 dark:border-sky-700 border-b-4 border-b-sky-300 dark:border-b-sky-900 bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-100 items-center gap-1.5 text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+            title={theme === 'dark' ? 'Schakel naar zonnig thema' : 'Schakel naar avondthema'}
           >
             {theme === 'dark' ? (
               <>
                 <Sun className="w-3.5 h-3.5 text-amber-400" />
-                <span>Licht menu</span>
+                <span>Zonnig</span>
               </>
             ) : (
               <>
-                <Moon className="w-3.5 h-3.5 text-slate-600" />
-                <span>Donker menu</span>
+                <Moon className="w-3.5 h-3.5 text-indigo-500" />
+                <span>Avond</span>
               </>
             )}
           </button>
         </div>
       </div>
 
-      {/* Main Split Viewport: 2D Interactive World Map + Command Sidebar */}
+      {/* Main Split Viewport: Full-height toggle on phone, side-by-side on desktop */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Dominant Focal Anchor: 2D World Map (always light atlas theme) */}
-        <div className="flex-1 relative min-h-[340px]">
+        <div
+          className={`flex-1 relative min-h-0 ${
+            mobilePane === 'panel' ? 'hidden lg:block' : 'block'
+          }`}
+        >
           <WorldMap2D
             ships={company.ships}
             builtPorts={company.ports || EMPTY_BUILT_PORTS}
@@ -950,22 +1053,59 @@ export default function App() {
           />
 
           {toastError && (
-            <div className="absolute bottom-4 right-4 z-30 px-4 py-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/95 border-2 border-rose-300 dark:border-rose-500 text-xs font-semibold text-rose-800 dark:text-rose-100 shadow-lg max-w-sm">
+            <div className="absolute bottom-16 lg:bottom-4 left-3 right-3 lg:left-auto lg:right-4 z-30 px-4 py-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/95 border-2 border-rose-300 dark:border-rose-500 text-xs font-semibold text-rose-800 dark:text-rose-100 shadow-lg lg:max-w-sm">
               {toastError}
             </div>
           )}
+
+          {/* Mobile quick-action chip for selected ship/port */}
+          {!coastalBuildMode && !rigBuildMode && !fuelBuildMode && selectedShip && (
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarTab('route');
+                setMobilePane('panel');
+              }}
+              className="lg:hidden absolute bottom-3 right-3 z-20 max-w-[calc(100%-82px)] px-3.5 py-2.5 rounded-2xl bg-white/95 dark:bg-[#11243a]/95 border-2 border-amber-400 border-b-4 border-b-amber-600 shadow-lg flex items-center gap-2 text-left cursor-pointer"
+            >
+              <Compass className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[11px] font-extrabold text-sky-950 dark:text-white truncate leading-tight">
+                  {selectedShip.name}
+                </div>
+                <div className="text-[10px] font-bold text-slate-600 dark:text-sky-300 truncate leading-tight">
+                  {selectedPortId
+                    ? `Route → ${
+                        getLocationById(
+                          selectedPortId,
+                          company.customPorts,
+                          company.customRigs,
+                          company.customFuelStations
+                        )?.name || 'Haven'
+                      }`
+                    : selectedShip.voyage
+                      ? `Onderweg (${Math.round(selectedShip.voyage.progress * 100)}%)`
+                      : 'Tik voor bediening'}
+                </div>
+              </div>
+            </button>
+          )}
         </div>
 
-        {/* Right Playful Command Sidebar */}
-        <aside className="w-full lg:w-[415px] border-t lg:border-t-0 lg:border-l-2 border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0f1c29] flex flex-col min-h-0 max-h-[48vh] lg:max-h-none shrink-0">
-          {/* Playful Dock Tabs */}
-          <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b1622] shrink-0">
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-200/70 dark:bg-[#09131d] border border-slate-200 dark:border-slate-800">
+        {/* Right Playful Command Sidebar (Full-screen tab on phone, right sidebar on desktop) */}
+        <aside
+          className={`w-full lg:w-[420px] flex-1 lg:flex-none border-t-2 lg:border-t-0 lg:border-l-2 border-sky-200 dark:border-sky-800 bg-[#fffef9] dark:bg-[#11243a] flex-col min-h-0 shrink-0 shadow-[-6px_0_24px_rgba(14,74,116,0.08)] ${
+            mobilePane === 'panel' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
+          {/* Playful Dock Tabs (shown on desktop; mobile uses bottom bar) */}
+          <div className="hidden lg:block p-3 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-b from-sky-50 to-white dark:from-[#0f2238] dark:to-[#11243a] shrink-0">
+            <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-sky-100/80 dark:bg-[#0b1929] border-2 border-sky-200/80 dark:border-sky-800">
               {(
                 [
                   { id: 'route', label: 'Route', icon: Compass },
                   { id: 'fleet', label: `Vloot (${company.ships.length})`, icon: Ship },
-                  { id: 'logs', label: 'Logboek', icon: ScrollText },
+                  { id: 'logs', label: 'Journaal', icon: ScrollText },
                 ] as const
               ).map((t) => {
                 const Icon = t.icon;
@@ -975,10 +1115,10 @@ export default function App() {
                     key={t.id}
                     type="button"
                     onClick={() => setSidebarTab(t.id)}
-                    className={`py-2 px-2.5 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    className={`playful-btn py-2 px-2.5 text-xs font-extrabold rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
                       active
-                        ? 'bg-amber-400 text-slate-950 border-b-2 border-amber-600 shadow-sm'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        ? 'bg-amber-400 text-slate-950 border-b-4 border-amber-600 shadow-sm'
+                        : 'text-sky-800 dark:text-sky-200 hover:bg-white/70 dark:hover:bg-sky-900/40'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -995,8 +1135,11 @@ export default function App() {
                 {/* Ship Switcher */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-700 dark:text-slate-300 font-bold">
-                      Actief Vrachtschip
+                    <span
+                      className="text-sky-950 dark:text-white font-bold text-sm"
+                      style={{ fontFamily: 'var(--font-display)' }}
+                    >
+                      Jouw schip
                     </span>
                     <button
                       type="button"
@@ -1007,9 +1150,9 @@ export default function App() {
                           shipId: selectedShip?.id || null,
                         })
                       }
-                      className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 text-amber-700 dark:text-amber-300 font-bold cursor-pointer"
+                      className="playful-btn px-3 py-1 rounded-xl bg-sky-400 hover:bg-sky-300 border-b-2 border-sky-600 text-slate-950 font-extrabold cursor-pointer"
                     >
-                      + Schip kopen
+                      + Nieuw schip
                     </button>
                   </div>
                   <select
@@ -1039,6 +1182,7 @@ export default function App() {
 
                 <RoutePlannerPanel
                   ship={selectedShip}
+                  allShips={company.ships}
                   balance={company.balance}
                   simElapsedHours={company.simElapsedHours || 0}
                   builtPorts={company.ports || EMPTY_BUILT_PORTS}
@@ -1052,6 +1196,7 @@ export default function App() {
                   onPreviewWaypoints={setPreviewWaypoints}
                   onRefuel={handleRefuel}
                   onStartVoyage={handleStartVoyage}
+                  onMoveShipToLigplaats={handleMoveToLigplaats}
                   onOpenUpgrade={(shipId) =>
                     setShipyardState({ open: true, tab: 'upgrade', shipId })
                   }
@@ -1065,6 +1210,7 @@ export default function App() {
                     setPendingCoastPoint(null);
                     setPendingRigPoint(null);
                     setPendingFuelPoint(null);
+                    setMobilePane('map');
                   }}
                   onStartRigBuild={() => {
                     setRigBuildMode(true);
@@ -1073,6 +1219,7 @@ export default function App() {
                     setPendingCoastPoint(null);
                     setPendingRigPoint(null);
                     setPendingFuelPoint(null);
+                    setMobilePane('map');
                   }}
                   onStartFuelBuild={() => {
                     setFuelBuildMode(true);
@@ -1081,6 +1228,7 @@ export default function App() {
                     setPendingCoastPoint(null);
                     setPendingRigPoint(null);
                     setPendingFuelPoint(null);
+                    setMobilePane('map');
                   }}
                   onOpenEvent={(evt) => setActiveEventModal(evt)}
                   onOpenDailyMarket={() => setDailyMarketOpen(true)}
@@ -1233,6 +1381,29 @@ export default function App() {
                         </span>
                       </div>
 
+                      {isShipParkedInStation(s) && s.currentPortId && (() => {
+                        const bp = company.ports?.[s.currentPortId];
+                        const canMove = bp ? hasFreeLigplaatsAtPort(bp, company.ships, s.classId) : false;
+                        return (
+                          <div className="mt-2 flex items-center justify-between gap-2 text-[11px] bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl px-2.5 py-1.5">
+                            <span className="font-bold text-rose-700 dark:text-rose-300">
+                              Ligt stil in laadstation!
+                            </span>
+                            <button
+                              type="button"
+                              disabled={!canMove}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleMoveToLigplaats(s.id).catch(() => {});
+                              }}
+                              className="px-2 py-0.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 disabled:bg-slate-200 disabled:text-slate-500 text-slate-950 font-extrabold text-[10px] cursor-pointer"
+                            >
+                              {canMove ? 'Naar ligplaats' : 'Vol'}
+                            </button>
+                          </div>
+                        );
+                      })()}
+
                       {isAlert && (
                         <div className="mt-2 text-[11px] text-rose-600 dark:text-rose-400 font-bold">
                           Piratenalarm actief! Klik om te verdedigen.
@@ -1242,11 +1413,11 @@ export default function App() {
                   );
                 })}
 
-                {/* Standplaatsen Summary */}
+                {/* Ligplaatsen per haven Summary */}
                 <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 space-y-2 text-xs tabular-nums">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-slate-700 dark:text-slate-300">
-                      Standplaatsen Vloot
+                      Ligplaatsen (alle havens)
                     </span>
                     <button
                       type="button"
@@ -1260,8 +1431,8 @@ export default function App() {
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-[11px]">
                     {(['small', 'medium', 'large'] as ShipSizeCategory[]).map((sz) => {
-                      const used = getFleetSizeCounts(company.ships)[sz];
-                      const cap = company.standplaatsen?.[sz] ?? 0;
+                      const used = getTotalUsedLigplaatsen(company.ports || {}, company.ships)[sz];
+                      const cap = getTotalCompanyLigplaatsen(company.ports || {})[sz];
                       return (
                         <div
                           key={sz}
@@ -1299,28 +1470,30 @@ export default function App() {
             {sidebarTab === 'logs' && (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  <h3
+                    className="text-sm font-bold text-sky-950 dark:text-white"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
                     Scheepsjournaal
                   </h3>
                   <button
                     type="button"
                     onClick={() => setPartyModalOpen(true)}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    className="playful-btn px-3 py-1 rounded-xl bg-pink-400 hover:bg-pink-300 border-b-2 border-pink-600 text-slate-950 text-xs font-extrabold flex items-center gap-1 cursor-pointer"
                   >
                     <Users className="w-3.5 h-3.5" />
-                    <span>Party Lobby</span>
+                    <span>Party</span>
                   </button>
                 </div>
                 {company.logs.map((entry) => (
                   <div
                     key={entry.id}
-                    className="p-3 rounded-2xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 text-xs"
+                    className="p-3.5 rounded-2xl bg-sky-50/70 dark:bg-[#0e2035] border-2 border-sky-200/80 dark:border-sky-800/80 text-xs"
                   >
-                    <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono tabular-nums">
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                      <span>{new Date(entry.timestampMs).toLocaleTimeString('nl-NL')}</span>
+                    <div className="text-[10px] font-bold text-sky-600 dark:text-sky-400 tabular-nums">
+                      {new Date(entry.timestampMs).toLocaleTimeString('nl-NL')}
                     </div>
-                    <div className="text-slate-800 dark:text-slate-200 mt-1 leading-snug">
+                    <div className="text-slate-800 dark:text-sky-100 font-semibold mt-1 leading-snug">
                       {entry.message}
                     </div>
                   </div>
@@ -1331,7 +1504,73 @@ export default function App() {
         </aside>
       </div>
 
-      {/* Modals */}
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobiele navigatie"
+        className="lg:hidden grid grid-cols-4 gap-1 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t-2 border-sky-200 dark:border-sky-800 bg-white/98 dark:bg-[#11243a]/98 shrink-0 shadow-[0_-4px_16px_rgba(14,74,116,0.08)]"
+      >
+        {(
+          [
+            {
+              key: 'map',
+              label: 'Kaart',
+              icon: MapIcon,
+              active: mobilePane === 'map',
+              onClick: () => setMobilePane('map'),
+            },
+            {
+              key: 'route',
+              label: 'Route',
+              icon: Compass,
+              active: mobilePane === 'panel' && sidebarTab === 'route',
+              onClick: () => {
+                setSidebarTab('route');
+                setMobilePane('panel');
+              },
+            },
+            {
+              key: 'fleet',
+              label: `Vloot (${company.ships.length})`,
+              icon: Ship,
+              active: mobilePane === 'panel' && sidebarTab === 'fleet',
+              onClick: () => {
+                setSidebarTab('fleet');
+                setMobilePane('panel');
+              },
+            },
+            {
+              key: 'logs',
+              label: 'Journaal',
+              icon: ScrollText,
+              active: mobilePane === 'panel' && sidebarTab === 'logs',
+              onClick: () => {
+                setSidebarTab('logs');
+                setMobilePane('panel');
+              },
+            },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={item.onClick}
+              className={`py-2 px-1 rounded-2xl text-[11px] font-extrabold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                item.active
+                  ? 'bg-amber-400 text-slate-950 border-b-4 border-amber-600 shadow-sm'
+                  : 'text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-900/40'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Modals (lazy-loaded on demand for faster phone startup) */}
+      <Suspense fallback={null}>
       {shipyardState.open && (
         <ShipyardModal
           balance={company.balance}
@@ -1340,7 +1579,6 @@ export default function App() {
           customPorts={company.customPorts || []}
           customRigs={company.customRigs || []}
           customFuelStations={company.customFuelStations || []}
-          standplaatsen={company.standplaatsen || { small: 1, medium: 0, large: 0 }}
           initialTab={shipyardState.tab}
           initialShipId={shipyardState.shipId}
           onClose={() => setShipyardState({ open: false, tab: 'buy', shipId: null })}
@@ -1358,7 +1596,6 @@ export default function App() {
           balance={company.balance}
           builtPorts={company.ports || {}}
           customPorts={company.customPorts || []}
-          standplaatsen={company.standplaatsen || { small: 1, medium: 0, large: 0 }}
           ships={company.ships}
           initialPortId={portModalState.portId}
           initialSection={portModalState.section}
@@ -1380,6 +1617,7 @@ export default function App() {
           onUpgradePortDepth={handleUpgradePortDepth}
           onHirePortStaff={handleHirePortStaff}
           onBuyStandplaats={handleBuyStandplaats}
+          onMoveShipToLigplaats={handleMoveToLigplaats}
         />
       )}
 
@@ -1429,16 +1667,97 @@ export default function App() {
           settings={labelSettings}
           party={party}
           currentUserId={user.id}
+          username={user.username}
           onChange={handleUpdateLabelSettings}
+          onDeleteAccount={async (confirmPhrase: string) => {
+            if (isLocalMode) {
+              const res = localDeleteAccount(user.id, confirmPhrase);
+              if (!res.ok) {
+                throw new Error(res.error || 'Account verwijderen mislukt.');
+              }
+            } else {
+              const res = await fetch('/api/auth/delete-account', {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'XMLHttpRequest',
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                  confirmReset: true,
+                  confirmPhrase,
+                }),
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                throw new Error(data.error || 'Account verwijderen mislukt.');
+              }
+            }
+
+            try {
+              localStorage.removeItem(UI_STATE_KEY);
+            } catch {
+              // ignore storage errors
+            }
+            if (wsRef.current) {
+              try {
+                wsRef.current.close();
+              } catch {
+                // ignore
+              }
+              wsRef.current = null;
+            }
+            setSettingsOpen(false);
+            setTutorialOpen(false);
+            setDailyMarketOpen(false);
+            setShipyardState({ open: false, tab: 'buy', shipId: null });
+            setPortModalState({ open: false, portId: null, section: 'ports' });
+            setPartyModalOpen(false);
+            setSidebarTab('route');
+            setMobilePane('map');
+            setSelectedShipId(null);
+            setSelectedPortId(null);
+            setToken(null);
+            setUser(null);
+            setCompany(null);
+            setParty(null);
+            setAuthInitialMode('register');
+            setAuthNotice(
+              'Je account is definitief verwijderd! Je kunt nu meteen een nieuw account aanmaken (ook met dezelfde gebruikersnaam en wachtwoord) om helemaal opnieuw te beginnen.'
+            );
+          }}
           onClose={() => setSettingsOpen(false)}
         />
       )}
 
+      {tutorialOpen && (
+        <TutorialModal
+          onClose={() => setTutorialOpen(false)}
+          onOpenSection={(action) => {
+            if (action === 'ports') {
+              setPortModalState({ open: true, portId: selectedPortId, section: 'ports' });
+            } else if (action === 'ligplaatsen') {
+              setPortModalState({ open: true, portId: selectedPortId, section: 'standplaatsen' });
+            } else if (action === 'market') {
+              setDailyMarketOpen(true);
+            } else if (action === 'shipyard') {
+              setShipyardState({ open: true, tab: 'upgrade', shipId: selectedShip?.id || null });
+            } else if (action === 'party') {
+              setPartyModalOpen(true);
+            } else if (action === 'settings') {
+              setSettingsOpen(true);
+            }
+          }}
+        />
+      )}
+      </Suspense>
+
       {pendingCoastPoint && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-sky-950/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleBuildCustomPort}
-            className="w-full max-w-md bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden"
+            className="modal-pop w-full max-w-md bg-[#fffef9] dark:bg-[#11243a] border-2 border-emerald-300 dark:border-emerald-600/60 rounded-[28px] shadow-[0_20px_50px_rgba(14,74,116,0.28)] overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1549,18 +1868,18 @@ export default function App() {
       )}
 
       {pendingRigPoint && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-sky-950/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleBuildCustomRig}
-            className="w-full max-w-md bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden"
+            className="modal-pop w-full max-w-md bg-[#fffef9] dark:bg-[#11243a] border-2 border-amber-300 dark:border-amber-600/60 rounded-[28px] shadow-[0_20px_50px_rgba(14,74,116,0.28)] overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-300 flex items-center justify-center shrink-0">
                   <img
-                    src="./assets/aistudio/image_83e9bbb3.png"
+                    src={oilRigIconUrl}
                     alt="Boorplatform"
-                    className="w-6 h-6 object-contain mix-blend-multiply"
+                    className="w-6 h-6 object-contain"
                   />
                 </div>
                 <div>
@@ -1639,10 +1958,10 @@ export default function App() {
       )}
 
       {pendingFuelPoint && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-sky-950/55 dark:bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={handleBuildCustomFuelStation}
-            className="w-full max-w-md bg-white dark:bg-[#0f1c29] border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden"
+            className="modal-pop w-full max-w-md bg-[#fffef9] dark:bg-[#11243a] border-2 border-sky-300 dark:border-sky-600/60 rounded-[28px] shadow-[0_20px_50px_rgba(14,74,116,0.28)] overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">

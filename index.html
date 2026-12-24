@@ -2,7 +2,7 @@
 <html lang="nl">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Vrachtline — Wereldwijde Vrachtvaart</title>
     <meta
       name="description"
@@ -18,18 +18,18 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#f4f7fa] dark:bg-[#09131d] text-slate-900 dark:text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-100">
+  <body class="bg-[#e8f4fb] dark:bg-[#0d1c2e] text-slate-900 dark:text-sky-50 antialiased selection:bg-amber-300/60 selection:text-slate-950">
     <script>
       try {
-        if (localStorage.getItem('vrachtline_theme') !== 'light') {
+        if (localStorage.getItem('vrachtline_theme') === 'dark') {
           document.documentElement.classList.add('dark');
         }
       } catch (e) {
-        document.documentElement.classList.add('dark');
+        // standaard zonnig thema
       }
     </script>
     <div id="root"></div>
