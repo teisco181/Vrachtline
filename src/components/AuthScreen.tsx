@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Anchor, ArrowRight, Compass, Lock, Moon, Ship, Sun, User, Users } from 'lucide-react';
-import { localAuthRequest } from '../lib/localBackend';
+import { importCloudUser } from '../lib/localBackend';
+import { cloudSignIn } from '../lib/cloud';
 import authHarborImg from '../assets/images/auth_harbor_scene_1798100431893.jpg';
 
 interface AuthScreenProps {
@@ -39,53 +40,21 @@ export function AuthScreen({
     e.preventDefault();
     setError(null);
     setLoading(true);
-    const body =
-      mode === 'login'
-        ? { username: username.trim(), password }
-        : {
-            username: username.trim(),
-            password,
-            companyName: companyName.trim() || undefined,
-          };
-
-    const isStaticGithubPages =
-      typeof window !== 'undefined' && /\.github\.io$/i.test(window.location.hostname);
-
-    if (isStaticGithubPages) {
-      const localRes = localAuthRequest(mode, body);
-      if (!localRes.ok) {
-        setError(localRes.data.error || 'Er is iets misgegaan.');
-        setLoading(false);
-        return;
-      }
-      onAuthenticated(localRes.data);
-      return;
-    }
-
     try {
-      const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify(body),
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.includes('application/json')) {
-        throw new Error('NO_BACKEND');
-      }
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Er is iets misgegaan.');
+      const name = username.trim();
+      if (!/^[a-zA-Z0-9_-]{3,24}$/.test(name)) {
+        setError('Gebruik 3-24 letters, cijfers, _ of -.');
         setLoading(false);
         return;
       }
-      onAuthenticated({ ...data, isLocalMode: false });
-    } catch {
-      setError('Geen verbinding met de server. Probeer het later opnieuw.');
+      const { uid, saved } = await cloudSignIn(mode, name, password);
+      onAuthenticated(importCloudUser(uid, name, password, companyName.trim(), saved));
+    } catch (err: any) {
+      setError(
+        err.code === 'auth/email-already-in-use' ? 'Deze gebruikersnaam is al in gebruik.'
+        : err.code === 'auth/invalid-credential' ? 'Ongeldige gebruikersnaam of wachtwoord.'
+        : `Er ging iets mis (${err.code || err.message}).`
+      );
       setLoading(false);
     }
   }

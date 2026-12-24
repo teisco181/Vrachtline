@@ -104,6 +104,8 @@ import {
   isPointOnWater,
 } from '../data/worldWaterCheck';
 
+import { queueUpload, isSyncing, cloudLogout, cloudDelete } from './cloud';
+
 const STORAGE_KEY = 'vrachtline_static_store_v1';
 
 interface LocalUser {
@@ -438,6 +440,8 @@ function loadStore(): LocalStore {
 function saveStore(store: LocalStore) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    const u = store.activeUserId ? store.users[store.activeUserId] : null;
+    if (u) queueUpload(u.id, JSON.stringify(u.company));
   } catch {
     // ignore storage quota errors
   }
@@ -1437,6 +1441,7 @@ export function getLocalActiveSession() {
   if (!store.activeUserId) return null;
   const user = store.users[store.activeUserId];
   if (!user) return null;
+  if (!isSyncing(user.id)) return null;
 
   const partyCode = store.userPartyMap[user.id];
   const party = partyCode ? store.parties[partyCode] : undefined;
@@ -1455,6 +1460,7 @@ export function getLocalActiveSession() {
 }
 
 export function localLogout() {
+  cloudLogout();
   const store = loadStore();
   store.activeUserId = null;
   saveStore(store);
@@ -1506,6 +1512,7 @@ export function localDeleteAccount(
     }
   }
 
+  cloudDelete();
   delete store.users[userId];
   if (store.activeUserId === userId) {
     store.activeUserId = null;
@@ -2819,4 +2826,28 @@ export function localGameAction(
   }
 
   return fail(404, 'Actie niet ondersteund.');
+}
+
+export function importCloudUser(uid: string, username: string, password: string, companyName: string, saved: string | null) {
+  const store = loadStore();
+  const name = username.toLowerCase();
+  const old = Object.values(store.users).find(
+    (u) => u.id.startsWith('local-') && u.usernameLower === name && u.password === password
+  );
+  const company: CompanyState = saved
+    ? JSON.parse(saved)
+    : old?.company ?? createInitialCompanyState(companyName || `${username} Rederij`);
+  advanceCompany(company, Date.now());
+  store.users[uid] = { id: uid, username, usernameLower: name, password: '', company };
+  store.activeUserId = uid;
+  saveStore(store);
+  return {
+    token: `local-token-${uid}`,
+    user: { id: uid, username },
+    company,
+    party: null,
+    weatherCells: store.weatherCells,
+    portMarkets: buildPortMarkets(store.weatherCells),
+    isLocalMode: true,
+  };
 }
