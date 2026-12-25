@@ -4,6 +4,8 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Box,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coins,
   Minus,
@@ -26,6 +28,8 @@ import {
   type PortCity,
 } from '../shared/maritime';
 import {
+  applyDistanceSaleBonus,
+  DISTANCE_SALE_BONUS_MAX_PCT,
   getDailyMarketHeadlines,
   getGameDayKey,
   getGameDayNumber,
@@ -109,6 +113,7 @@ export function DailyMarketModal({
   const [tab, setTab] = useState<'ports' | 'deals' | 'goods' | 'compare'>('ports');
   const [selectedGoodId, setSelectedGoodId] = useState<string>(TRADE_GOODS[0].id);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [mobileTopCollapsed, setMobileTopCollapsed] = useState(false);
 
   const allPorts = useMemo(() => getAllPorts(customPorts), [customPorts]);
   const [selectedPortId, setSelectedPortId] = useState<string>(() => {
@@ -242,20 +247,20 @@ export function DailyMarketModal({
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover object-center"
           />
-          <div className="game-banner-scrim relative px-5 sm:px-6 pt-5 pb-4 flex items-start justify-between gap-4">
+          <div className={`game-banner-scrim relative px-4 sm:px-6 ${mobileTopCollapsed ? 'py-2.5 sm:pt-5 sm:pb-4' : 'pt-4 pb-3.5 sm:pt-5 sm:pb-4'} flex items-start justify-between gap-2.5 sm:gap-4`}>
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-3 flex-wrap">
-                <div className="w-11 h-11 rounded-2xl bg-orange-400 border-b-4 border-orange-600 flex items-center justify-center shadow-md shrink-0">
+              <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap">
+                <div className={`${mobileTopCollapsed ? 'w-9 h-9 sm:w-11 sm:h-11' : 'w-10 h-10 sm:w-11 sm:h-11'} rounded-2xl bg-orange-400 border-b-4 border-orange-600 flex items-center justify-center shadow-md shrink-0`}>
                   <TrendingUp className="w-5 h-5 text-slate-950" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h2
-                    className="text-xl sm:text-2xl font-bold text-white leading-tight drop-shadow"
+                    className="text-lg sm:text-2xl font-bold text-white leading-tight drop-shadow truncate"
                     style={{ fontFamily: 'var(--font-display)' }}
                   >
                     Dagmarkt · {activePort?.name || 'Havens'}
                   </h2>
-                  <div className="text-xs text-amber-100 font-bold mt-0.5 flex items-center gap-2 flex-wrap">
+                  <div className={`${mobileTopCollapsed ? 'hidden sm:flex' : 'flex'} text-xs text-amber-100 font-bold mt-0.5 items-center gap-2 flex-wrap`}>
                     <span>Speldag {gameDay}</span>
                     <span aria-hidden="true">·</span>
                     <span className="inline-flex items-center gap-1">
@@ -267,7 +272,7 @@ export function DailyMarketModal({
               </div>
 
               {/* Money & Cargo Space KPI Bar */}
-              <div className="flex items-center gap-3 flex-wrap mt-3.5 text-xs font-extrabold text-white tabular-nums">
+              <div className={`${mobileTopCollapsed ? 'hidden sm:flex' : 'flex'} items-center gap-2.5 sm:gap-3 flex-wrap mt-3 sm:mt-3.5 text-xs font-extrabold text-white tabular-nums`}>
                 <span className="inline-flex items-center gap-1.5">
                   <Coins className="w-4 h-4 text-amber-300" />
                   {formatEur(balance)}
@@ -295,19 +300,30 @@ export function DailyMarketModal({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="playful-btn p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
-              aria-label="Sluiten"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileTopCollapsed((v) => !v)}
+                className="sm:hidden playful-btn p-2 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm flex items-center gap-1 text-[10px] font-extrabold"
+                aria-expanded={!mobileTopCollapsed}
+                aria-label={mobileTopCollapsed ? 'Bovenbalk uitklappen' : 'Bovenbalk inklappen'}
+              >
+                {mobileTopCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="playful-btn p-2 sm:p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
+                aria-label="Sluiten"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
 
         {headlines.length > 0 && (
-          <div className="px-5 py-2.5 border-b-2 border-sky-100 dark:border-sky-800/80 bg-amber-50/70 dark:bg-[#0e2035] flex items-center gap-2 flex-wrap">
+          <div className={`${mobileTopCollapsed ? 'hidden sm:flex' : 'flex'} px-4 sm:px-5 py-2 sm:py-2.5 border-b-2 border-sky-100 dark:border-sky-800/80 bg-amber-50/70 dark:bg-[#0e2035] items-center gap-2 flex-wrap shrink-0`}>
             {headlines.map((h) => (
               <button
                 key={h.id}
@@ -329,7 +345,7 @@ export function DailyMarketModal({
         )}
 
         {/* Playful Tabs */}
-        <div className="px-5 py-2.5 border-b-2 border-sky-100 dark:border-sky-800/80 flex items-center gap-2 flex-wrap bg-white dark:bg-[#11243a]">
+        <div className={`${mobileTopCollapsed ? 'hidden sm:flex' : 'flex'} px-4 sm:px-5 py-2.5 border-b-2 border-sky-100 dark:border-sky-800/80 items-center gap-2 flex-wrap bg-white dark:bg-[#11243a] shrink-0`}>
           <button
             type="button"
             onClick={() => setTab('ports')}
@@ -455,6 +471,10 @@ export function DailyMarketModal({
                 </div>
               )}
 
+              <div className="px-3 py-2 rounded-xl bg-sky-50 dark:bg-[#0e2035] border border-sky-200 dark:border-sky-800/70 text-[11px] text-sky-900 dark:text-sky-200">
+                <strong>Afstandsbonus:</strong> Hoe verder je met je lading vaart, hoe hoger het verkoopbedrag — maximaal <strong>+{DISTANCE_SALE_BONUS_MAX_PCT}%</strong> bij 6.000 nm (~11.100 km).
+              </div>
+
               <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-50 dark:bg-[#0b1622] text-slate-500 dark:text-slate-400 uppercase text-[10px]">
@@ -471,6 +491,9 @@ export function DailyMarketModal({
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                     {portQuotes.map((q) => {
                       const owned = Math.max(0, Math.floor(ship?.cargoHold?.[q.goodId] || 0));
+                      const traveledNm =
+                        owned > 0 ? Math.max(0, Number(ship?.cargoHoldDistanceNm?.[q.goodId] || 0)) : 0;
+                      const sellBonus = applyDistanceSaleBonus(q.sellPrice, traveledNm);
                       const maxByMoney =
                         q.buyPrice > 0 ? Math.floor(Math.max(0, balance) / q.buyPrice) : 0;
                       const maxBuy = Math.max(0, Math.min(shipFreeCargo, maxByMoney));
@@ -499,7 +522,12 @@ export function DailyMarketModal({
                             {formatEur(q.buyPrice)}
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap tabular-nums">
-                            {formatEur(q.sellPrice)}
+                            <div>{formatEur(owned > 0 && sellBonus.bonusPct > 0 ? sellBonus.finalPrice : q.sellPrice)}</div>
+                            {owned > 0 && sellBonus.bonusPct > 0 && (
+                              <div className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
+                                +{sellBonus.bonusPct.toString().replace('.', ',')}% afstand
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-2.5 text-center">
                             <StatusBadge status={q.status} />

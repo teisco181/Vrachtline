@@ -251,6 +251,7 @@ export interface PlayerShip {
   routeSchedule?: string[]; // wachtrij van geplande bestemmingen (€10.000 per extra stop)
   autoFollowSchedule?: boolean; // indien true vaart het schip automatisch door naar de volgende stop
   cargoHold: Record<string, number>; // gekochte containers aan boord (blijven tot speler verkoopt)
+  cargoHoldDistanceNm?: Record<string, number>; // afgelegde zeemijlen per goed aan boord voor afstandsbonus (max +15%)
   contractCargo?: Record<string, number>; // contractlading (neemt ruimte in, niet verkoopbaar op dagmarkt)
   totalVoyages: number;
   totalProfit: number;

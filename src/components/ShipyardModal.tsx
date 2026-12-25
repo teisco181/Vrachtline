@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowUpCircle, Box, Check, Fuel, Gauge, Pencil, Plus, Shield, Ship, Trash2, X } from 'lucide-react';
+import { ArrowUpCircle, Box, Check, ChevronDown, ChevronUp, Fuel, Gauge, Pencil, Plus, Shield, Ship, Trash2, X } from 'lucide-react';
 import {
   type BuiltPort,
   canPortHandleShip,
@@ -110,6 +110,7 @@ export function ShipyardModal({
   const [editingName, setEditingName] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  const [mobileTopCollapsed, setMobileTopCollapsed] = useState(false);
 
   const effectivePortId = builtPorts[selectedPortId] ? selectedPortId : builtPortList[0]?.id || '';
   const deliveryBuiltPort = effectivePortId ? builtPorts[effectivePortId] : undefined;
@@ -189,37 +190,48 @@ export function ShipyardModal({
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover object-center"
           />
-          <div className="game-banner-scrim relative px-6 py-5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-sky-400 border-b-4 border-sky-600 flex items-center justify-center shadow-md shrink-0">
+          <div className={`game-banner-scrim relative px-4 sm:px-6 ${mobileTopCollapsed ? 'py-2.5 sm:py-5' : 'py-3.5 sm:py-5'} flex items-center justify-between gap-2.5 sm:gap-4`}>
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className={`${mobileTopCollapsed ? 'w-9 h-9 sm:w-11 sm:h-11' : 'w-10 h-10 sm:w-11 sm:h-11'} rounded-2xl bg-sky-400 border-b-4 border-sky-600 flex items-center justify-center shadow-md shrink-0`}>
                 <Ship className="w-5 h-5 text-slate-950" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h2
-                  className="text-xl sm:text-2xl font-bold text-white leading-tight drop-shadow"
+                  className="text-lg sm:text-2xl font-bold text-white leading-tight drop-shadow truncate"
                   style={{ fontFamily: 'var(--font-display)' }}
                 >
                   Scheepswerf &amp; Vloot
                 </h2>
-                <p className="text-xs font-bold text-sky-100 mt-0.5 tabular-nums">
+                <p className={`${mobileTopCollapsed ? 'hidden sm:block' : 'block'} text-xs font-bold text-sky-100 mt-0.5 tabular-nums`}>
                   Saldo: {formatEur(balance)} · {ships.length} {ships.length === 1 ? 'schip' : 'schepen'} in de vaart
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="playful-btn p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
-              aria-label="Sluiten"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileTopCollapsed((v) => !v)}
+                className="sm:hidden playful-btn p-2 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
+                aria-expanded={!mobileTopCollapsed}
+                aria-label={mobileTopCollapsed ? 'Bovenbalk uitklappen' : 'Bovenbalk inklappen'}
+              >
+                {mobileTopCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="playful-btn p-2 sm:p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
+                aria-label="Sluiten"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Playful Sub-nav Tabs */}
-        <div className="px-6 py-3 border-b-2 border-sky-100 dark:border-sky-800/80 flex items-center justify-between gap-4 flex-wrap bg-sky-50/70 dark:bg-[#0e2035]">
+        <div className={`${mobileTopCollapsed ? 'hidden sm:flex' : 'flex'} px-4 sm:px-6 py-2.5 sm:py-3 border-b-2 border-sky-100 dark:border-sky-800/80 items-center justify-between gap-3 sm:gap-4 flex-wrap bg-sky-50/70 dark:bg-[#0e2035] shrink-0`}>
           <div className="flex items-center gap-2">
             <button
               type="button"

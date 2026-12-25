@@ -3,6 +3,8 @@ import {
   Anchor,
   ArrowUpCircle,
   Building2,
+  ChevronDown,
+  ChevronUp,
   Fuel,
   Plus,
   Ship,
@@ -100,6 +102,7 @@ export function PortManagerModal({
   );
   const [filter, setFilter] = useState<'all' | 'built' | 'unbuilt' | 'small'>('all');
   const [busy, setBusy] = useState(false);
+  const [mobileTopCollapsed, setMobileTopCollapsed] = useState(false);
 
   const selectedCity = allPorts.find((p) => p.id === selectedPortId) || allPorts[0] || null;
   const built = selectedCity ? builtPorts[selectedCity.id] : undefined;
@@ -140,37 +143,48 @@ export function PortManagerModal({
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover object-center"
           />
-          <div className="game-banner-scrim relative px-6 py-5 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-emerald-400 border-b-4 border-emerald-600 flex items-center justify-center shadow-md shrink-0">
+          <div className={`game-banner-scrim relative px-4 sm:px-6 ${mobileTopCollapsed ? 'py-2.5 sm:py-5' : 'py-3.5 sm:py-5'} flex items-center justify-between gap-2.5 sm:gap-4`}>
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className={`${mobileTopCollapsed ? 'w-9 h-9 sm:w-11 sm:h-11' : 'w-10 h-10 sm:w-11 sm:h-11'} rounded-2xl bg-emerald-400 border-b-4 border-emerald-600 flex items-center justify-center shadow-md shrink-0`}>
                 <Building2 className="w-5 h-5 text-slate-950" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h2
-                  className="text-xl sm:text-2xl font-bold text-white leading-tight drop-shadow"
+                  className="text-lg sm:text-2xl font-bold text-white leading-tight drop-shadow truncate"
                   style={{ fontFamily: 'var(--font-display)' }}
                 >
                   Havens &amp; Standplaatsen
                 </h2>
-                <p className="text-xs font-bold text-emerald-100 mt-0.5 tabular-nums">
+                <p className={`${mobileTopCollapsed ? 'hidden sm:block' : 'block'} text-xs font-bold text-emerald-100 mt-0.5 tabular-nums`}>
                   {builtCount} eigen havens · Saldo: {formatEur(balance)}
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="playful-btn p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
-              aria-label="Sluiten"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileTopCollapsed((v) => !v)}
+                className="sm:hidden playful-btn p-2 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
+                aria-expanded={!mobileTopCollapsed}
+                aria-label={mobileTopCollapsed ? 'Bovenbalk uitklappen' : 'Bovenbalk inklappen'}
+              >
+                {mobileTopCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="playful-btn p-2 sm:p-2.5 rounded-2xl bg-white/90 hover:bg-white border-b-4 border-slate-300 text-slate-800 cursor-pointer shrink-0 shadow-sm"
+                aria-label="Sluiten"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Section Switcher */}
-        <div className="px-6 py-3 border-b-2 border-sky-100 dark:border-sky-800/80 bg-emerald-50/60 dark:bg-[#0e2035] flex items-center justify-between gap-2 overflow-x-auto">
+        <div className={`${mobileTopCollapsed ? 'hidden sm:flex' : 'flex'} px-4 sm:px-6 py-2.5 sm:py-3 border-b-2 border-sky-100 dark:border-sky-800/80 bg-emerald-50/60 dark:bg-[#0e2035] items-center justify-between gap-2 overflow-x-auto shrink-0`}>
           <div className="flex items-center gap-2">
             <button
               type="button"

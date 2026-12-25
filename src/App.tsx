@@ -4,6 +4,8 @@ import {
   Anchor,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Coins,
   Compass,
@@ -193,6 +195,24 @@ export default function App() {
   const [previewWaypoints, setPreviewWaypoints] = useState<[number, number][] | null>(null);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(initialUi.current.sidebarTab);
   const [mobilePane, setMobilePane] = useState<'map' | 'panel'>('map');
+  const [mobileHeaderCollapsed, setMobileHeaderCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('vrachtline_mobile_header_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleMobileHeader = () => {
+    setMobileHeaderCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('vrachtline_mobile_header_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const [shipyardState, setShipyardState] = useState<{
     open: boolean;
@@ -859,18 +879,54 @@ export default function App() {
           </button>
 
           <div className="flex items-center gap-1.5 lg:hidden shrink-0">
+            {mobileHeaderCollapsed && (
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">
+                {formatEur(company.balance)}
+              </span>
+            )}
+            {mobileHeaderCollapsed && company.activeEvents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveEventModal(company.activeEvents[0])}
+                className="playful-btn p-2 rounded-xl bg-rose-500 border-b-4 border-rose-700 text-white cursor-pointer"
+                aria-label={`${company.activeEvents.length} alarm`}
+              >
+                <ShieldAlert className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={toggleTheme}
-              className="playful-btn p-2 rounded-xl border-2 border-sky-200 dark:border-sky-700 border-b-4 border-b-sky-300 dark:border-b-sky-900 bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-100 cursor-pointer"
-              aria-label="Thema wisselen"
+              onClick={toggleMobileHeader}
+              className="playful-btn px-2.5 py-2 rounded-xl border-2 border-sky-200 dark:border-sky-700 border-b-4 border-b-sky-300 dark:border-b-sky-900 bg-sky-50 dark:bg-[#17304c] text-sky-900 dark:text-sky-100 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              aria-expanded={!mobileHeaderCollapsed}
+              aria-label={mobileHeaderCollapsed ? 'Menu uitklappen' : 'Menu inklappen'}
             >
-              {theme === 'dark' ? (
-                <Sun className="w-4 h-4 text-amber-400" />
+              {mobileHeaderCollapsed ? (
+                <>
+                  <ChevronDown className="w-4 h-4" />
+                  <span>Menu</span>
+                </>
               ) : (
-                <Moon className="w-4 h-4 text-indigo-500" />
+                <>
+                  <ChevronUp className="w-4 h-4" />
+                  <span>Inklappen</span>
+                </>
               )}
             </button>
+            {!mobileHeaderCollapsed && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  className="playful-btn p-2 rounded-xl border-2 border-sky-200 dark:border-sky-700 border-b-4 border-b-sky-300 dark:border-b-sky-900 bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-100 cursor-pointer"
+                  aria-label="Thema wisselen"
+                >
+                  {theme === 'dark' ? (
+                    <Sun className="w-4 h-4 text-amber-400" />
+                  ) : (
+                    <Moon className="w-4 h-4 text-indigo-500" />
+                  )}
+                </button>
             <button
               type="button"
               onClick={() => {
@@ -908,11 +964,17 @@ export default function App() {
               <LogOut className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Uitloggen</span>
             </button>
+              </>
+            )}
           </div>
         </div>
 
         {/* Zone 2: Chunky Colorful Game Menu Buttons */}
-        <nav className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5 lg:py-1 -mx-1 px-1">
+        <nav
+          className={`${
+            mobileHeaderCollapsed ? 'hidden lg:flex' : 'flex'
+          } items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5 lg:py-1 -mx-1 px-1`}
+        >
           <button
             type="button"
             onClick={() => {
@@ -1037,7 +1099,11 @@ export default function App() {
       </header>
 
       {/* Playful Resource HUD Strip */}
-      <div className="px-3 sm:px-5 py-1.5 sm:py-2 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-r from-sky-100/80 via-white/80 to-amber-50/80 dark:from-[#0f2238] dark:via-[#10253d] dark:to-[#132940] flex items-center justify-between gap-2 shrink-0 text-[11px] sm:text-xs tabular-nums">
+      <div
+        className={`${
+          mobileHeaderCollapsed ? 'hidden lg:flex' : 'flex'
+        } px-3 sm:px-5 py-1.5 sm:py-2 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-r from-sky-100/80 via-white/80 to-amber-50/80 dark:from-[#0f2238] dark:via-[#10253d] dark:to-[#132940] items-center justify-between gap-2 shrink-0 text-[11px] sm:text-xs tabular-nums`}
+      >
         <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0">
           <span
             className="font-bold text-xs sm:text-sm text-sky-950 dark:text-white pr-0.5 hidden sm:inline"

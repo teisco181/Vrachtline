@@ -103,6 +103,28 @@ export const SMALL_PORT_PRICE_SCALE = 0.9;
 export const SMALL_PORT_MIN_CONTAINERS = 4;
 export const SMALL_PORT_MAX_CONTAINERS = 18;
 
+export const DISTANCE_SALE_BONUS_MAX_PCT = 15;
+export const DISTANCE_SALE_BONUS_FULL_NM = 6000;
+
+export function getDistanceSaleBonusPct(distanceNm: number): number {
+  if (!Number.isFinite(distanceNm) || distanceNm <= 0) return 0;
+  const pct = (distanceNm / DISTANCE_SALE_BONUS_FULL_NM) * DISTANCE_SALE_BONUS_MAX_PCT;
+  return Math.min(DISTANCE_SALE_BONUS_MAX_PCT, Math.round(pct * 10) / 10);
+}
+
+export function applyDistanceSaleBonus(
+  basePrice: number,
+  distanceNm: number
+): { finalPrice: number; bonusPct: number; multiplier: number } {
+  const bonusPct = getDistanceSaleBonusPct(distanceNm);
+  const multiplier = 1 + bonusPct / 100;
+  return {
+    finalPrice: Math.round(basePrice * multiplier),
+    bonusPct,
+    multiplier,
+  };
+}
+
 export function getGameDayNumber(simElapsedHours: number = 0): number {
   const safeHours = Number.isFinite(simElapsedHours) ? Math.max(0, simElapsedHours) : 0;
   return Math.floor(safeHours / 24) + 1;

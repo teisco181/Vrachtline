@@ -1,4 +1,6 @@
 import {
+  applyDistanceSaleBonus,
+  DISTANCE_SALE_BONUS_FULL_NM,
   getGameDayKey,
   getGameDayNumber,
   getPortGoodQuote,
@@ -1319,6 +1321,19 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
         const arrivedVoyage = ship.voyage;
         ship.currentPortId = arrivedVoyage.destinationPortId;
         ship.voyage = null;
+        if (arrivedVoyage.distanceNm > 0 && ship.cargoHold) {
+          const distMap: Record<string, number> = { ...(ship.cargoHoldDistanceNm || {}) };
+          for (const [goodId, qty] of Object.entries(ship.cargoHold)) {
+            if (Number(qty) > 0) {
+              const prev = Math.max(0, Number(distMap[goodId] || 0));
+              distMap[goodId] = Math.min(
+                DISTANCE_SALE_BONUS_FULL_NM,
+                Math.round(prev + arrivedVoyage.distanceNm)
+              );
+            }
+          }
+          ship.cargoHoldDistanceNm = distMap;
+        }
         if (arrivedVoyage.isStopoverLeg) {
           ship.pendingVoyage = null;
           ship.pausedVoyage = arrivedVoyage.savedDestination ?? null;
@@ -2630,7 +2645,13 @@ export function localGameAction(
     company.balance = Math.max(0, Number((company.balance - totalCost).toFixed(2)));
     const maxForMarket = Math.max(0, getShipMaxContainers(ship) - getShipContractCargoUsed(ship));
     const currentHold = sanitizeCargoHold(ship.cargoHold, maxForMarket);
-    currentHold[good.id] = Math.max(0, (currentHold[good.id] || 0) + qty);
+    const prevQty = Math.max(0, currentHold[good.id] || 0);
+    const distMap: Record<string, number> = { ...(ship.cargoHoldDistanceNm || {}) };
+    const prevDist = Math.max(0, Number(distMap[good.id] || 0));
+    const newQty = prevQty + qty;
+    distMap[good.id] = prevQty > 0 ? Math.round((prevDist * prevQty) / newQty) : 0;
+    ship.cargoHoldDistanceNm = distMap;
+    currentHold[good.id] = Math.max(0, newQty);
     ship.cargoHold = sanitizeCargoHold(currentHold, maxForMarket);
     appendLog(
       company,
@@ -2671,21 +2692,35 @@ export function localGameAction(
 
     const gameDay = getGameDayNumber(company.simElapsedHours || 0);
     const quote = getPortGoodQuote(port, good.id, getGameDayKey(gameDay));
-    const revenue = Math.max(0, Math.round(qty * quote.sellPrice));
+    const traveledNm = Math.max(0, Number(ship.cargoHoldDistanceNm?.[good.id] || 0));
+    const { finalPrice, bonusPct } = applyDistanceSaleBonus(quote.sellPrice, traveledNm);
+    const revenue = Math.max(0, Math.round(qty * finalPrice));
 
     const remaining = Math.max(0, owned - qty);
-    if (remaining === 0) delete currentHold[good.id];
-    else currentHold[good.id] = remaining;
+    if (remaining === 0) {
+      delete currentHold[good.id];
+      if (ship.cargoHoldDistanceNm) {
+        const nextDist = { ...ship.cargoHoldDistanceNm };
+        delete nextDist[good.id];
+        ship.cargoHoldDistanceNm = nextDist;
+      }
+    } else {
+      currentHold[good.id] = remaining;
+    }
     ship.cargoHold = sanitizeCargoHold(currentHold, maxForMarket);
 
     company.balance = Math.max(0, Number((company.balance + revenue).toFixed(2)));
     company.totalEarnings += revenue;
     company.totalContainersDelivered += qty;
     ship.totalProfit += revenue;
+    const bonusText =
+      bonusPct > 0
+        ? ` incl. +${bonusPct.toString().replace('.', ',')}% afstandsbonus`
+        : '';
     appendLog(
       company,
       'voyage',
-      `${ship.name} verkocht ${qty}× ${good.name} in ${port.name} voor €${revenue.toLocaleString('nl-NL')} (€${quote.sellPrice.toLocaleString('nl-NL')}/st).`
+      `${ship.name} verkocht ${qty}× ${good.name} in ${port.name} voor €${revenue.toLocaleString('nl-NL')} (€${finalPrice.toLocaleString('nl-NL')}/st${bonusText}).`
     );
     return ok({ ship });
   }
