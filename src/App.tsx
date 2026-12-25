@@ -12,6 +12,7 @@ import {
   LogOut,
   Map as MapIcon,
   Moon,
+  Navigation,
   Pencil,
   ScrollText,
   Settings,
@@ -104,7 +105,7 @@ import {
   subscribeToCloudParty,
 } from './lib/cloud';
 
-type SidebarTab = 'route' | 'fleet' | 'logs';
+type SidebarTab = 'route' | 'routes' | 'fleet' | 'logs';
 
 const UI_STATE_KEY = 'vrachtline_ui_state';
 const EMPTY_BUILT_PORTS: CompanyState['ports'] = {};
@@ -144,7 +145,11 @@ function loadSavedUiState(): SavedUiState {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<SavedUiState>;
     const sidebarTab: SidebarTab =
-      parsed.sidebarTab === 'fleet' || parsed.sidebarTab === 'logs' ? parsed.sidebarTab : 'route';
+      parsed.sidebarTab === 'routes' ||
+      parsed.sidebarTab === 'fleet' ||
+      parsed.sidebarTab === 'logs'
+        ? parsed.sidebarTab
+        : 'route';
     return {
       sidebarTab,
       selectedShipId: typeof parsed.selectedShipId === 'string' ? parsed.selectedShipId : null,
@@ -992,6 +997,21 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => {
+              setSidebarTab('routes');
+              setMobilePane('panel');
+            }}
+            className={`playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border-b-4 ${
+              sidebarTab === 'routes'
+                ? 'bg-cyan-400 text-slate-950 border-cyan-600 shadow-sm'
+                : 'bg-cyan-50 dark:bg-[#17304c] text-cyan-900 dark:text-cyan-200 border-cyan-200 dark:border-sky-800 hover:bg-cyan-100 dark:hover:bg-[#1e3e61]'
+            }`}
+          >
+            <Navigation className="w-4 h-4" />
+            <span>Routes ({company.ships.filter((s) => Boolean(s.voyage)).length})</span>
+          </button>
+          <button
+            type="button"
             onClick={() =>
               setPortModalState({ open: true, portId: selectedPortId, section: 'ports' })
             }
@@ -1203,6 +1223,7 @@ export default function App() {
             currentUserId={user.id}
             activePirateShipIds={activePirateShipIds}
             labelSettings={labelSettings}
+            highlightAllRoutes={sidebarTab === 'routes'}
             coastalBuildMode={coastalBuildMode}
             rigBuildMode={rigBuildMode}
             fuelBuildMode={fuelBuildMode}
@@ -1301,28 +1322,33 @@ export default function App() {
         >
           {/* Playful Dock Tabs (shown on desktop; mobile uses bottom bar) */}
           <div className="hidden lg:block p-3 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-b from-sky-50 to-white dark:from-[#0f2238] dark:to-[#11243a] shrink-0">
-            <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-sky-100/80 dark:bg-[#0b1929] border-2 border-sky-200/80 dark:border-sky-800">
+            <div className="grid grid-cols-4 gap-1 p-1.5 rounded-2xl bg-sky-100/80 dark:bg-[#0b1929] border-2 border-sky-200/80 dark:border-sky-800">
               {(
                 [
                   { id: 'route', label: 'Route', icon: Compass },
-                  { id: 'fleet', label: `Vloot (${company.ships.length})`, icon: Ship },
+                  { id: 'routes', label: 'Routes', icon: Navigation },
+                  { id: 'fleet', label: 'Vloot', icon: Ship },
                   { id: 'logs', label: 'Journaal', icon: ScrollText },
                 ] as const
               ).map((t) => {
                 const Icon = t.icon;
                 const active = sidebarTab === t.id;
+                const activeClass =
+                  t.id === 'routes'
+                    ? 'bg-cyan-400 text-slate-950 border-b-4 border-cyan-600 shadow-sm'
+                    : 'bg-amber-400 text-slate-950 border-b-4 border-amber-600 shadow-sm';
                 return (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => setSidebarTab(t.id)}
-                    className={`playful-btn py-2 px-2.5 text-xs font-extrabold rounded-xl flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                    className={`playful-btn py-2 px-1.5 text-[11px] font-extrabold rounded-xl flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
                       active
-                        ? 'bg-amber-400 text-slate-950 border-b-4 border-amber-600 shadow-sm'
+                        ? activeClass
                         : 'text-sky-800 dark:text-sky-200 hover:bg-white/70 dark:hover:bg-sky-900/40'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{t.label}</span>
                   </button>
                 );
@@ -1445,6 +1471,144 @@ export default function App() {
                 />
               </>
             )}
+
+            {sidebarTab === 'routes' &&
+              (() => {
+                const sailingShips = company.ships
+                  .filter((s): s is typeof s & { voyage: NonNullable<typeof s.voyage> } =>
+                    Boolean(s.voyage)
+                  )
+                  .map((s) => {
+                    const progress = Math.max(0, Math.min(1, s.voyage.progress));
+                    const remHours = Math.max(0, s.voyage.durationHours * (1 - progress));
+                    const remMinutes = Math.max(0, Math.ceil(remHours * 60));
+                    const pct = Math.round(progress * 100);
+                    return { ship: s, remHours, remMinutes, pct };
+                  })
+                  .sort((a, b) => a.remMinutes - b.remMinutes);
+
+                return (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-sky-950 dark:text-white">
+                          Actieve routes ({sailingShips.length})
+                        </h3>
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-sky-300">
+                          Alle varende routes staan op de kaart uitgelicht. Tik op een schip om terug te gaan naar Route.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setMobilePane('map')}
+                        className="lg:hidden px-3 py-1.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 border-b-2 border-cyan-600 text-slate-950 text-[11px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Op kaart
+                      </button>
+                    </div>
+
+                    {sailingShips.length === 0 ? (
+                      <div className="p-5 rounded-2xl bg-sky-50/70 dark:bg-[#0e2035] border-2 border-dashed border-sky-200 dark:border-sky-800 text-center space-y-2.5">
+                        <div className="text-xs font-bold text-sky-900 dark:text-sky-100">
+                          Geen schepen onderweg
+                        </div>
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-sky-300">
+                          Stuur een schip naar een haven om de route en aankomsttijd hier te volgen.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setSidebarTab('route')}
+                          className="playful-btn px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 border-b-4 border-amber-600 text-slate-950 text-xs font-extrabold cursor-pointer"
+                        >
+                          Naar Route
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {sailingShips.map(({ ship: s, remHours, remMinutes, pct }) => {
+                          const fromLoc = getLocationById(
+                            s.voyage.originPortId,
+                            company.customPorts,
+                            company.customRigs,
+                            company.customFuelStations
+                          );
+                          const toLoc = getLocationById(
+                            s.voyage.destinationPortId,
+                            company.customPorts,
+                            company.customRigs,
+                            company.customFuelStations
+                          );
+                          const isAlert = activePirateShipIds.includes(s.id);
+                          const isSelected = s.id === selectedShip?.id;
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedShipId(s.id);
+                                setSidebarTab('route');
+                              }}
+                              className={`w-full text-left p-3.5 rounded-2xl border-2 transition cursor-pointer ${
+                                isAlert
+                                  ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-400 dark:border-rose-500 hover:border-rose-500'
+                                  : isSelected
+                                    ? 'bg-cyan-50 dark:bg-cyan-950/35 border-cyan-500 dark:border-cyan-400 shadow-sm'
+                                    : 'bg-sky-50/70 dark:bg-[#0e2035] border-sky-200 dark:border-sky-800 hover:border-cyan-400 dark:hover:border-cyan-500'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-extrabold text-sm text-sky-950 dark:text-white truncate">
+                                      {s.name}
+                                    </span>
+                                    {s.voyage.isStopoverLeg && (
+                                      <span className="px-1.5 py-0.5 rounded-md bg-amber-200/90 dark:bg-amber-900/60 text-amber-950 dark:text-amber-200 text-[10px] font-bold">
+                                        Tussenstop
+                                      </span>
+                                    )}
+                                    {isAlert && (
+                                      <span className="px-1.5 py-0.5 rounded-md bg-rose-200 dark:bg-rose-900/70 text-rose-900 dark:text-rose-100 text-[10px] font-bold">
+                                        Piraten!
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] font-semibold text-slate-600 dark:text-sky-300 mt-0.5 truncate">
+                                    {fromLoc?.name || 'Onbekend'} → {toLoc?.name || 'Onbekend'}
+                                  </div>
+                                </div>
+
+                                <div className="text-right tabular-nums shrink-0">
+                                  <div className="text-sm font-extrabold text-sky-950 dark:text-white leading-tight">
+                                    {remMinutes} min
+                                  </div>
+                                  <div className="text-xs font-extrabold text-cyan-700 dark:text-cyan-300 leading-tight mt-0.5">
+                                    {pct}%
+                                  </div>
+                                  {remMinutes >= 60 && (
+                                    <div className="text-[10px] font-semibold text-slate-500 dark:text-sky-400 leading-tight mt-0.5">
+                                      {formatDurationHours(remHours)}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="mt-2.5 h-2 rounded-full bg-sky-200/80 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-300 ${
+                                    isAlert ? 'bg-rose-500' : 'bg-cyan-500'
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
             {sidebarTab === 'fleet' && (
               <div className="space-y-3">

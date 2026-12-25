@@ -70,6 +70,7 @@ interface WorldMap2DProps {
   onSelectPort: (portId: string) => void;
   onSelectShip: (shipId: string) => void;
   labelSettings?: MapLabelSettings;
+  highlightAllRoutes?: boolean;
 }
 
 interface CameraState {
@@ -209,6 +210,7 @@ export function WorldMap2D({
   onSelectPort,
   onSelectShip,
   labelSettings = DEFAULT_MAP_LABEL_SETTINGS,
+  highlightAllRoutes = false,
 }: WorldMap2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -360,6 +362,7 @@ export function WorldMap2D({
     hoveredWaterCheck,
     hoveredFuelBuildCheck,
     labelSettings,
+    highlightAllRoutes,
   });
   latestPropsRef.current = {
     ships,
@@ -381,6 +384,7 @@ export function WorldMap2D({
     hoveredWaterCheck,
     hoveredFuelBuildCheck,
     labelSettings,
+    highlightAllRoutes,
   };
 
   // Web Mercator projection helpers using a specific camera snapshot (single map, no infinite wrap)
@@ -733,6 +737,7 @@ export function WorldMap2D({
         hoveredWaterCheck: curHoveredWater,
         hoveredFuelBuildCheck: curHoveredFuelBuild,
         labelSettings: curLabels,
+        highlightAllRoutes: curHighlightAllRoutes,
       } = latestPropsRef.current;
 
       // Map is strictly rendered in light atlas theme
@@ -974,6 +979,7 @@ export function WorldMap2D({
         smoothProgMap.set(ship.id, dispProg);
 
         const isSelected = ship.id === curSelShipId;
+        const emphasize = isSelected || curHighlightAllRoutes;
         const way = ship.voyage.waypoints;
         ctx.save();
         ctx.lineCap = 'round';
@@ -983,8 +989,8 @@ export function WorldMap2D({
         if (dispProg > 0.005) {
           const pastPts = sliceWaypoints(way, 0, dispProg);
           if (pastPts.length >= 2) {
-            ctx.strokeStyle = isSelected ? 'rgba(14, 165, 233, 0.42)' : 'rgba(14, 165, 233, 0.24)';
-            ctx.lineWidth = isSelected ? 4.2 : 2.5;
+            ctx.strokeStyle = emphasize ? 'rgba(14, 165, 233, 0.5)' : 'rgba(14, 165, 233, 0.24)';
+            ctx.lineWidth = emphasize ? 4.4 : 2.5;
             ctx.setLineDash([]);
             drawGeoPolyline(ctx, pastPts, width, height, cam);
           }
@@ -993,15 +999,19 @@ export function WorldMap2D({
         // Remaining curved sea lane (ahead of ship)
         const aheadPts = sliceWaypoints(way, dispProg, 1);
         if (aheadPts.length >= 2) {
-          if (isSelected) {
-            ctx.strokeStyle = 'rgba(2, 132, 199, 0.18)';
-            ctx.lineWidth = 6.2;
+          if (emphasize) {
+            ctx.strokeStyle = isSelected ? 'rgba(2, 132, 199, 0.22)' : 'rgba(6, 182, 212, 0.22)';
+            ctx.lineWidth = 6.4;
             ctx.setLineDash([]);
             drawGeoPolyline(ctx, aheadPts, width, height, cam);
           }
-          ctx.strokeStyle = isSelected ? 'rgba(2, 132, 199, 0.96)' : 'rgba(2, 132, 199, 0.52)';
-          ctx.lineWidth = isSelected ? 2.4 : 1.4;
-          ctx.setLineDash(isSelected ? [7, 6] : [4, 5]);
+          ctx.strokeStyle = emphasize
+            ? isSelected
+              ? 'rgba(2, 132, 199, 0.98)'
+              : 'rgba(8, 145, 178, 0.95)'
+            : 'rgba(2, 132, 199, 0.52)';
+          ctx.lineWidth = emphasize ? 2.5 : 1.4;
+          ctx.setLineDash(emphasize ? [7, 6] : [4, 5]);
           ctx.lineDashOffset = -(timeMs / 65);
           drawGeoPolyline(ctx, aheadPts, width, height, cam);
         }
@@ -1598,16 +1608,40 @@ export function WorldMap2D({
         ctx.fillRect(-3.0, 2.7, 6.0, 2.8);
         ctx.restore();
 
-        // Ship badge label (gated by ownShips setting)
-        if (curLabels.ownShips) {
-          ctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
+        // Ship badge label (always shown when highlighting all active routes)
+        if (curLabels.ownShips || curHighlightAllRoutes) {
+          ctx.save();
+          ctx.font = curHighlightAllRoutes
+            ? '700 11px "Plus Jakarta Sans", sans-serif'
+            : '600 10.5px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
-          ctx.lineWidth = 3;
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
-          ctx.fillStyle = hasPirateAlert ? '#B91C1C' : '#0F172A';
           const badgeText = `${ship.name} (${Math.round(ship.voyage.progress * 100)}%)`;
-          ctx.strokeText(badgeText, pt.x, pt.y - 16);
-          ctx.fillText(badgeText, pt.x, pt.y - 16);
+          if (curHighlightAllRoutes) {
+            const metrics = ctx.measureText(badgeText);
+            const padX = 6;
+            const boxW = metrics.width + padX * 2;
+            const boxH = 18;
+            const boxX = pt.x - boxW / 2;
+            const boxY = pt.y - 16 - boxH + 4;
+            ctx.fillStyle = hasPirateAlert
+              ? 'rgba(254, 226, 226, 0.96)'
+              : 'rgba(255, 255, 255, 0.96)';
+            ctx.strokeStyle = hasPirateAlert ? '#DC2626' : '#0891B2';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.roundRect(boxX, boxY, boxW, boxH, 6);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = hasPirateAlert ? '#991B1B' : '#0C4A6E';
+            ctx.fillText(badgeText, pt.x, pt.y - 16);
+          } else {
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+            ctx.fillStyle = hasPirateAlert ? '#B91C1C' : '#0F172A';
+            ctx.strokeText(badgeText, pt.x, pt.y - 16);
+            ctx.fillText(badgeText, pt.x, pt.y - 16);
+          }
+          ctx.restore();
         }
       }
 
