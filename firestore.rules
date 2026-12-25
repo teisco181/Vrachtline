@@ -1,0 +1,105 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isPartyMember(code) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/parties/$(code)/members/$(request.auth.uid));
+    }
+    function validPartyMode(mode) {
+      return mode == 'fresh_start' || mode == 'keep_fleet';
+    }
+
+    // Privé opslag per speler (ongewijzigd: alleen eigenaar mag lezen en schrijven)
+    match /saves/{uid} {
+      allow read, write: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Party's (alleen voor ingelogde spelers)
+    match /parties/{code} {
+      allow read: if isSignedIn();
+
+      allow create: if isSignedIn()
+        && request.resource.data.hostUserId == request.auth.uid
+        && request.resource.data.code == code
+        && validPartyMode(request.resource.data.mode)
+        && request.resource.data.timeScale == 1
+        && request.resource.data.memberCount == 1
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 40
+        && request.resource.data.hostUsername is string
+        && request.resource.data.hostUsername.size() >= 1
+        && request.resource.data.hostUsername.size() <= 30
+        && request.resource.data.createdAtMs is number;
+
+      // Alleen de host mag instellingen (mode/name/host-overdracht) wijzigen.
+      // Andere ingelogde spelers mogen uitsluitend memberCount met +1 of -1 aanpassen bij join/leave.
+      allow update: if isSignedIn() && (
+        (
+          resource.data.hostUserId == request.auth.uid
+          && request.resource.data.code == resource.data.code
+          && validPartyMode(request.resource.data.mode)
+          && request.resource.data.timeScale == 1
+          && request.resource.data.memberCount is int
+          && request.resource.data.memberCount >= 0
+          && (
+            request.resource.data.hostUserId == resource.data.hostUserId
+            || exists(/databases/$(database)/documents/parties/$(code)/members/$(request.resource.data.hostUserId))
+          )
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['mode', 'timeScale', 'name', 'memberCount', 'hostUserId', 'hostUsername'])
+        )
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberCount'])
+          && request.resource.data.memberCount is int
+          && request.resource.data.memberCount >= 0
+          && (
+            request.resource.data.memberCount == resource.data.memberCount + 1
+            || request.resource.data.memberCount == resource.data.memberCount - 1
+          )
+        )
+      );
+
+      // Alleen host mag een lege party verwijderen
+      allow delete: if isSignedIn()
+        && resource.data.hostUserId == request.auth.uid
+        && resource.data.memberCount <= 1;
+
+      // Publieke ledengegevens:
+      // - Een speler mag altijd zijn eigen doc checken (nodig vóór het joinen)
+      // - Andere leden zijn alleen zichtbaar voor leden van deze party
+      // - Ieder lid mag alleen zijn eigen document schrijven/verwijderen
+      match /members/{uid} {
+        allow read: if isPartyMember(code) || (isSignedIn() && request.auth.uid == uid);
+        allow create, update: if isSignedIn()
+          && request.auth.uid == uid
+          && request.resource.data.userId == request.auth.uid
+          && exists(/databases/$(database)/documents/parties/$(code));
+        allow delete: if isSignedIn() && request.auth.uid == uid;
+      }
+
+      // Party-chat (alleen leden lezen en versturen; geen wijzigen/verwijderen)
+      match /chat/{msgId} {
+        allow read: if isPartyMember(code);
+        allow create: if isPartyMember(code)
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.username is string
+          && request.resource.data.username.size() >= 1
+          && request.resource.data.username.size() <= 30
+          && request.resource.data.message is string
+          && request.resource.data.message.size() >= 1
+          && request.resource.data.message.size() <= 240
+          && request.resource.data.timestampMs is number;
+        allow update, delete: if false;
+      }
+    }
+
+    // Alles wat niet hierboven staat is standaard geblokkeerd
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

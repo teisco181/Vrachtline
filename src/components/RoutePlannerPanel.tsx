@@ -8,6 +8,8 @@ import {
   Clock,
   Fuel,
   Navigation,
+  RotateCcw,
+  Route,
   ShieldAlert,
   Sparkles,
   TrendingDown,
@@ -21,6 +23,7 @@ import {
   CargoOffer,
   computePortCargoFees,
   computePortOccupancy,
+  computeReroutePlan,
   computeVoyagePlan,
   DEPTH_SPECS,
   formatDurationDays,
@@ -39,6 +42,7 @@ import {
   getPortLigplaatsen,
   getRemainingRigFoodQuota,
   getRequiredDepthForSize,
+  getShipContractCargoUsed,
   getShipFreeCargo,
   getShipFuelPerKm,
   getShipMaxContainers,
@@ -46,6 +50,7 @@ import {
   getShipTankCapacity,
   getShipUsedCargo,
   hasFreeLigplaatsAtPort,
+  interpolateShipPosition,
   isShipParkedInStation,
   MAP_REFUEL_PRICE_PER_LITER,
   NM_TO_KM,
@@ -66,6 +71,7 @@ import {
   STANDPLAATS_SPECS,
 } from '../shared/maritime';
 import { getGameDayKey, getGameDayNumber, TRADE_GOODS } from '../shared/dailyMarket';
+import { RouteScheduleCard } from './RouteScheduleCard';
 
 interface RoutePlannerPanelProps {
   ship: PlayerShip | undefined;
@@ -88,6 +94,19 @@ interface RoutePlannerPanelProps {
     selectedOfferIds: string[],
     afterUnloadAction: 'ligplaats' | 'stay_station'
   ) => Promise<void>;
+  onRerouteVoyage?: (
+    shipId: string,
+    destinationPortId: string,
+    mode: 'new_destination' | 'stopover'
+  ) => Promise<void>;
+  onResumeVoyage?: (shipId: string) => Promise<void>;
+  onCancelPausedVoyage?: (shipId: string) => Promise<void>;
+  onScheduleAddStop?: (shipId: string, destinationPortId: string) => Promise<void>;
+  onScheduleRemoveStop?: (shipId: string, index: number) => Promise<void>;
+  onScheduleMoveStop?: (shipId: string, index: number, direction: 'up' | 'down') => Promise<void>;
+  onScheduleClear?: (shipId: string) => Promise<void>;
+  onScheduleToggleAuto?: (shipId: string, autoFollow: boolean) => Promise<void>;
+  onScheduleStartNextStop?: (shipId: string) => Promise<void>;
   onMoveShipToLigplaats: (shipId: string) => Promise<void>;
   onOpenUpgrade: (shipId: string) => void;
   onOpenPortManager: (portId?: string, section?: 'ports' | 'standplaatsen') => void;
@@ -113,6 +132,15 @@ export function RoutePlannerPanel({
   onPreviewWaypoints,
   onRefuel,
   onStartVoyage,
+  onRerouteVoyage,
+  onResumeVoyage,
+  onCancelPausedVoyage,
+  onScheduleAddStop,
+  onScheduleRemoveStop,
+  onScheduleMoveStop,
+  onScheduleClear,
+  onScheduleToggleAuto,
+  onScheduleStartNextStop,
   onMoveShipToLigplaats,
   onOpenUpgrade,
   onOpenPortManager,
@@ -124,6 +152,9 @@ export function RoutePlannerPanel({
   const [selectedOfferIds, setSelectedOfferIds] = useState<string[]>([]);
   const [afterUnloadAction, setAfterUnloadAction] = useState<'ligplaats' | 'stay_station'>('ligplaats');
   const [busy, setBusy] = useState(false);
+  const [rerouteOpen, setRerouteOpen] = useState(false);
+  const [rerouteMode, setRerouteMode] = useState<'stopover' | 'new_destination'>('stopover');
+  const [rerouteTargetId, setRerouteTargetId] = useState<string>('');
 
   const allPorts = useMemo(() => getAllPorts(customPorts), [customPorts]);
   const allRigs = useMemo(() => getAllOilRigs(customRigs), [customRigs]);
@@ -193,11 +224,75 @@ export function RoutePlannerPanel({
     return plan.waypoints.map(([lon, lat]) => `${lon.toFixed(3)},${lat.toFixed(3)}`).join('|');
   }, [plan]);
 
+  // Reset reroute panel when switching ships or docking
+  useEffect(() => {
+    setRerouteOpen(false);
+  }, [ship?.id, Boolean(ship?.voyage)]);
+
+  const rerouteExcludedIds = useMemo(() => {
+    const s = new Set<string>();
+    if (!ship?.voyage) return s;
+    s.add(ship.voyage.destinationPortId);
+    if (rerouteMode === 'stopover' && ship.voyage.savedDestination) {
+      s.add(ship.voyage.savedDestination.destinationPortId);
+    }
+    return s;
+  }, [ship?.voyage, rerouteMode]);
+
+  useEffect(() => {
+    if (!ship?.voyage || !rerouteOpen) return;
+    const valid =
+      Boolean(rerouteTargetId) &&
+      !rerouteExcludedIds.has(rerouteTargetId) &&
+      isKnownLocation(rerouteTargetId);
+    if (!valid) {
+      const alt =
+        allPorts.find((p) => !rerouteExcludedIds.has(p.id) && builtPorts[p.id]) ||
+        allPorts.find((p) => !rerouteExcludedIds.has(p.id)) ||
+        allRigs.find((r) => !rerouteExcludedIds.has(r.id)) ||
+        allFuelStations.find((f) => !rerouteExcludedIds.has(f.id));
+      setRerouteTargetId(alt?.id || '');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ship?.voyage?.destinationPortId, rerouteOpen, rerouteMode, rerouteTargetId, allPorts, allRigs, allFuelStations, builtPorts]);
+
+  const rerouteProgressBucket = ship?.voyage ? Math.floor(ship.voyage.progress * 100) : -1;
+  const reroutePlan = useMemo(() => {
+    if (!ship?.voyage || !rerouteOpen || !rerouteTargetId || rerouteExcludedIds.has(rerouteTargetId)) {
+      return null;
+    }
+    const pos = interpolateShipPosition(ship.voyage.waypoints, ship.voyage.progress);
+    return computeReroutePlan(
+      pos.lon,
+      pos.lat,
+      rerouteTargetId,
+      ship,
+      [],
+      customPorts,
+      customRigs,
+      customFuelStations
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ship?.id, ship?.voyage?.id, rerouteProgressBucket, rerouteOpen, rerouteTargetId, rerouteExcludedIds, customPorts, customRigs, customFuelStations]);
+
+  const reroutePreviewKey = useMemo(() => {
+    if (!reroutePlan || reroutePlan.waypoints.length === 0) return '';
+    return reroutePlan.waypoints.map(([lon, lat]) => `${lon.toFixed(3)},${lat.toFixed(3)}`).join('|');
+  }, [reroutePlan]);
+
   // Push preview route onto 2D map only when waypoints actually change
   useEffect(() => {
+    if (ship?.voyage) {
+      if (rerouteOpen && reroutePlan && reroutePlan.waypoints.length > 0) {
+        onPreviewWaypoints(reroutePlan.waypoints);
+      } else {
+        onPreviewWaypoints(null);
+      }
+      return;
+    }
     onPreviewWaypoints(plan && plan.waypoints.length > 0 ? plan.waypoints : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewKey, onPreviewWaypoints]);
+  }, [Boolean(ship?.voyage), rerouteOpen, reroutePreviewKey, previewKey, onPreviewWaypoints]);
 
   const originLoc = useMemo(
     () =>
@@ -296,6 +391,9 @@ export function RoutePlannerPanel({
       Math.ceil((1 - ship.activityProgress) * (ship.activityDurationHours || 1 / 60) * 60)
     );
     const totalMinutes = Math.max(1, Math.round((ship.activityDurationHours || 1 / 60) * 60));
+    const actHoldUsed = getShipUsedCargo(ship);
+    const dealContainers = ship.pendingVoyage?.totalContainers || 0;
+    const combinedContainers = dealContainers + actHoldUsed;
 
     return (
       <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#0b1622] border-2 border-amber-300/60 dark:border-amber-500/30 space-y-3 shadow-sm">
@@ -320,15 +418,23 @@ export function RoutePlannerPanel({
           {ship.activity === 'queued_load' &&
             'Wacht op een vrij compatibel laadstation (en voldoende havendiepte)...'}
           {ship.activity === 'loading' &&
-            `Laden van ${ship.pendingVoyage?.totalContainers || 0} containers (${activeCranes} ${
-              activeCranes === 1 ? 'kraan' : 'kranen'
-            } · totaal ${totalMinutes} min).`}
+            (actHoldUsed > 0
+              ? `Laden van ${dealContainers} deal-containers (+ ${actHoldUsed} eigen al aan boord = ${combinedContainers}/${maxContainers} TEU · ${activeCranes} ${
+                  activeCranes === 1 ? 'kraan' : 'kranen'
+                } · totaal ${totalMinutes} min).`
+              : `Laden van ${dealContainers} containers (${activeCranes} ${
+                  activeCranes === 1 ? 'kraan' : 'kranen'
+                } · totaal ${totalMinutes} min).`)}
           {ship.activity === 'queued_unload' &&
             'Aangekomen! Wacht op een vrij compatibel losstation om te ontladen...'}
           {ship.activity === 'unloading' &&
-            `Ontladen van ${ship.pendingVoyage?.totalContainers || 0} containers (${activeCranes} ${
-              activeCranes === 1 ? 'kraan' : 'kranen'
-            } · totaal ${totalMinutes} min).`}
+            (actHoldUsed > 0
+              ? `Ontladen van ${dealContainers} deal-containers (${activeCranes} ${
+                  activeCranes === 1 ? 'kraan' : 'kranen'
+                } · totaal ${totalMinutes} min). Je ${actHoldUsed} eigen gekochte containers blijven aan boord voor verkoop in Markt & Handel.`
+              : `Ontladen van ${dealContainers} containers (${activeCranes} ${
+                  activeCranes === 1 ? 'kraan' : 'kranen'
+                } · totaal ${totalMinutes} min).`)}
         </div>
 
         {!isQueued && (
@@ -371,6 +477,14 @@ export function RoutePlannerPanel({
     );
     const pct = Math.round(ship.voyage.progress * 100);
     const remHours = ship.voyage.durationHours * (1 - ship.voyage.progress);
+    const atSeaHoldUsed = getShipUsedCargo(ship);
+    const atSeaHoldEntries = Object.entries(ship.cargoHold || {})
+      .map(([goodId, qty]) => {
+        const good = TRADE_GOODS.find((g) => g.id === goodId);
+        return { goodId, name: good?.name || goodId, qty: Math.max(0, Math.floor(qty)) };
+      })
+      .filter((entry) => entry.qty > 0);
+    const atSeaTotalContainers = ship.voyage.totalContainers + atSeaHoldUsed;
 
     return (
       <div className="space-y-4">
@@ -409,8 +523,15 @@ export function RoutePlannerPanel({
             <div className="p-2 rounded-xl bg-white dark:bg-[#09131d] border border-slate-200 dark:border-slate-800">
               <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Lading</span>
               <div className="text-slate-900 dark:text-white font-bold mt-0.5">
-                {ship.voyage.totalContainers}/{maxContainers}
+                {atSeaTotalContainers}/{maxContainers}
               </div>
+              {atSeaHoldUsed > 0 && (
+                <div className="text-[9px] text-amber-700 dark:text-amber-300 font-semibold leading-tight mt-0.5">
+                  {ship.voyage.totalContainers > 0
+                    ? `${atSeaHoldUsed} eigen + ${ship.voyage.totalContainers} deal`
+                    : `${atSeaHoldUsed} eigen`}
+                </div>
+              )}
             </div>
             <div className="p-2 rounded-xl bg-white dark:bg-[#09131d] border border-slate-200 dark:border-slate-800">
               <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Opbrengst</span>
@@ -426,7 +547,293 @@ export function RoutePlannerPanel({
               </div>
             </div>
           </div>
+
+          {ship.voyage.isStopoverLeg && ship.voyage.savedDestination && (() => {
+            const savedFinalLoc = getLocationById(
+              ship.voyage.savedDestination.destinationPortId,
+              customPorts,
+              customRigs,
+              customFuelStations
+            );
+            return (
+              <div className="px-2.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700/60 text-[11px] text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                <RotateCcw className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  Tussenstop naar <strong>{dest?.name}</strong> · Daarna door naar{' '}
+                  <strong>{savedFinalLoc?.name || 'eindbestemming'}</strong>
+                </span>
+              </div>
+            );
+          })()}
+
+          {atSeaHoldEntries.length > 0 && (
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800/80 space-y-1">
+              <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                Eigen lading aan boord (verkoop na aankomst in Markt &amp; Handel):
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {atSeaHoldEntries.map((item) => (
+                  <span
+                    key={item.goodId}
+                    className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                  >
+                    {item.qty}× {item.name}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
+
+        {/* Tocht onderbreken: tussenstop maken of nieuwe eindbestemming */}
+        {onRerouteVoyage && (() => {
+          const isPirateBlocked = shipEvent?.type === 'pirate_attack';
+          const isDivertBlocked = Boolean(ship.refuelDivert);
+          const rerouteBlocked = isPirateBlocked || isDivertBlocked;
+          const rerouteTargetLoc = rerouteTargetId
+            ? getLocationById(rerouteTargetId, customPorts, customRigs, customFuelStations)
+            : undefined;
+          const rerouteBuilt = rerouteTargetId ? builtPorts[rerouteTargetId] : undefined;
+          const rerouteTooShallow = Boolean(
+            rerouteBuilt && !canPortHandleShip(rerouteBuilt, ship.classId)
+          );
+          const hasDealAtRisk =
+            ship.voyage.totalContainers > 0 ||
+            Boolean(ship.voyage.savedDestination?.totalContainers);
+          const contractUsed = getShipContractCargoUsed(ship);
+          const canSubmitReroute =
+            !busy &&
+            !rerouteBlocked &&
+            Boolean(rerouteTargetId) &&
+            !rerouteExcludedIds.has(rerouteTargetId) &&
+            !rerouteTooShallow &&
+            Boolean(reroutePlan?.withinShipRange);
+
+          return (
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 space-y-2.5 shadow-sm">
+              <button
+                type="button"
+                disabled={rerouteBlocked}
+                onClick={() => setRerouteOpen((prev) => !prev)}
+                className="w-full flex items-center justify-between gap-2 text-left disabled:opacity-60 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-7 h-7 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                    <Route className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      Koers wijzigen / Tussenstop maken
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      {isPirateBlocked
+                        ? 'Los eerst de piratenaanval op'
+                        : isDivertBlocked
+                          ? 'Schip wijkt al uit om te tanken'
+                          : 'Tanken, extra goederen ophalen of direct naar nieuwe haven'}
+                    </div>
+                  </div>
+                </div>
+                {!rerouteBlocked && (
+                  <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 shrink-0">
+                    {rerouteOpen ? 'Sluiten' : 'Wijzigen'}
+                  </span>
+                )}
+              </button>
+
+              {rerouteOpen && !rerouteBlocked && (
+                <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/80 space-y-2.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setRerouteMode('stopover')}
+                      className={`py-2 px-2.5 rounded-xl border-2 text-[11px] font-bold text-left transition-all cursor-pointer ${
+                        rerouteMode === 'stopover'
+                          ? 'bg-amber-400/20 border-amber-500 text-amber-950 dark:text-amber-200'
+                          : 'bg-white dark:bg-[#09131d] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <div>Tussenstop maken</div>
+                      <div className="text-[9px] font-normal opacity-80">
+                        Bewaar eindbestemming &amp; deal
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRerouteMode('new_destination')}
+                      className={`py-2 px-2.5 rounded-xl border-2 text-[11px] font-bold text-left transition-all cursor-pointer ${
+                        rerouteMode === 'new_destination'
+                          ? 'bg-sky-400/20 border-sky-500 text-sky-950 dark:text-sky-200'
+                          : 'bg-white dark:bg-[#09131d] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <div>Nieuwe eindbestemming</div>
+                      <div className="text-[9px] font-normal opacity-80">
+                        Stop oude route definitief
+                      </div>
+                    </button>
+                  </div>
+
+                  {rerouteMode === 'new_destination' && hasDealAtRisk && (
+                    <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-700/60 text-[10px] font-semibold text-rose-800 dark:text-rose-200 leading-snug">
+                      Let op: openstaande deal-lading van de oude bestemming wordt geannuleerd. Je eigen handelsgoederen ({atSeaHoldUsed} TEU)
+                      {contractUsed > 0 ? ` en contractlading (${contractUsed} TEU)` : ''} blijven gewoon aan boord.
+                    </div>
+                  )}
+                  {rerouteMode === 'stopover' && (
+                    <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-700/60 text-[10px] text-emerald-900 dark:text-emerald-200 leading-snug">
+                      Je oorspronkelijke eindbestemming en eventuele deal-lading blijven veilig bewaard. Na de tussenstop klik je op <strong>Reis hervatten</strong>.
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block">
+                      {rerouteMode === 'stopover' ? 'Kies tussenstop' : 'Kies nieuwe eindbestemming'}
+                    </label>
+                    <select
+                      value={rerouteTargetId}
+                      onChange={(e) => setRerouteTargetId(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs font-semibold bg-white dark:bg-[#09131d] border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
+                    >
+                      <optgroup label="Stadshavens">
+                        {allPorts
+                          .filter((p) => !p.isSmallPort && !rerouteExcludedIds.has(p.id))
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {builtPorts[p.id] ? '★ ' : ''}
+                              {p.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                      <optgroup label="Kleine havens">
+                        {allPorts
+                          .filter((p) => p.isSmallPort && !rerouteExcludedIds.has(p.id))
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                      {allRigs.filter((r) => !rerouteExcludedIds.has(r.id)).length > 0 && (
+                        <optgroup label="Boorplatformen">
+                          {allRigs
+                            .filter((r) => !rerouteExcludedIds.has(r.id))
+                            .map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.isCustom ? '★ ' : ''}
+                                {r.name}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                      {allFuelStations.filter((f) => !rerouteExcludedIds.has(f.id)).length > 0 && (
+                        <optgroup label="Fuel Stations">
+                          {allFuelStations
+                            .filter((f) => !rerouteExcludedIds.has(f.id))
+                            .map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.isCustom ? '★ ' : ''}
+                                {f.name}
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </div>
+
+                  {reroutePlan && (
+                    <div className="grid grid-cols-3 gap-1.5 text-[10px] tabular-nums">
+                      <div className="p-2 rounded-xl bg-white dark:bg-[#09131d] border border-slate-200 dark:border-slate-800">
+                        <span className="text-slate-500 dark:text-slate-400 block">Afstand</span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {Math.round(reroutePlan.distanceNm * NM_TO_KM).toLocaleString('nl-NL')} km
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-xl bg-white dark:bg-[#09131d] border border-slate-200 dark:border-slate-800">
+                        <span className="text-slate-500 dark:text-slate-400 block">Duur</span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {formatDurationHours(reroutePlan.durationHours)}
+                        </span>
+                      </div>
+                      <div className="p-2 rounded-xl bg-white dark:bg-[#09131d] border border-slate-200 dark:border-slate-800">
+                        <span className="text-slate-500 dark:text-slate-400 block">Brandstof</span>
+                        <span
+                          className={`font-bold ${
+                            ship.fuelLiters >= reroutePlan.fuelLiters
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-700 dark:text-rose-400'
+                          }`}
+                        >
+                          {Math.ceil(reroutePlan.fuelLiters).toLocaleString('nl-NL')} L
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {reroutePlan && ship.fuelLiters < reroutePlan.fuelLiters && (
+                    <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-700/60 rounded-xl p-2 leading-snug">
+                      Let op: je hebt {Math.floor(ship.fuelLiters).toLocaleString('nl-NL')} L in de tank. Je kan wel uitwijken (bijv. om te tanken), maar let op dat je op tijd bijtankt!
+                    </div>
+                  )}
+                  {rerouteTooShallow && rerouteTargetLoc && (
+                    <div className="text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                      Uw eigen haven in {rerouteTargetLoc.name} is te ondiep voor dit schip.
+                    </div>
+                  )}
+                  {reroutePlan && !reroutePlan.withinShipRange && (
+                    <div className="text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                      Te ver weg vanaf deze positie ({reroutePlan.durationHours}u, max {reroutePlan.maxShipHours}u).
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!canSubmitReroute}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        await onRerouteVoyage(ship.id, rerouteTargetId, rerouteMode);
+                        setRerouteOpen(false);
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className={`w-full py-2.5 px-3 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 border-b-2 transition-all active:translate-y-[1px] cursor-pointer disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 disabled:border-slate-300 ${
+                      rerouteMode === 'stopover'
+                        ? 'bg-amber-400 hover:bg-amber-300 border-amber-600 text-slate-950'
+                        : 'bg-sky-500 hover:bg-sky-400 border-sky-700 text-white'
+                    }`}
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    <span>
+                      {rerouteMode === 'stopover'
+                        ? `Tussenstop starten naar ${rerouteTargetLoc?.name || '...'}`
+                        : `Nieuwe koers naar ${rerouteTargetLoc?.name || '...'}`}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        <RouteScheduleCard
+          ship={ship}
+          balance={balance}
+          builtPorts={builtPorts}
+          customPorts={customPorts}
+          customRigs={customRigs}
+          customFuelStations={customFuelStations}
+          allPorts={allPorts}
+          allRigs={allRigs}
+          allFuelStations={allFuelStations}
+          isDockedIdle={false}
+          onAddStop={onScheduleAddStop}
+          onRemoveStop={onScheduleRemoveStop}
+          onMoveStop={onScheduleMoveStop}
+          onClearSchedule={onScheduleClear}
+          onToggleAuto={onScheduleToggleAuto}
+        />
 
         {shipEvent && (
           <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border-2 border-rose-300 dark:border-rose-500/70 space-y-2.5">
@@ -527,9 +934,11 @@ export function RoutePlannerPanel({
   let totalPayout = 0;
   let cargoPurchaseCost = 0;
   let remCap = maxLoadCap;
+  const allocatedByOfferId: Record<string, number> = {};
   for (const offer of offers) {
     if (!selectedOfferIds.includes(offer.id) || remCap <= 0) continue;
     const take = Math.min(remCap, offer.containers);
+    allocatedByOfferId[offer.id] = take;
     loadedContainers += take;
     totalPayout += Math.round(take * offer.payoutPerContainer);
     if (routeMode === 'port_to_port' && offer.buyPricePerContainer) {
@@ -537,6 +946,7 @@ export function RoutePlannerPanel({
     }
     remCap -= take;
   }
+  const totalOnBoard = holdUsed + loadedContainers;
 
   const originFees =
     originLoc.kind === 'port' && loadedContainers > 0
@@ -569,9 +979,32 @@ export function RoutePlannerPanel({
     !busy;
 
   const toggleOffer = (id: string) => {
-    setSelectedOfferIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setSelectedOfferIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (maxLoadCap <= 0 || remCap <= 0) return prev;
+      return [...prev, id];
+    });
+  };
+
+  const handleAutoFillOffers = () => {
+    if (maxLoadCap <= 0 || offers.length === 0) return;
+    const marginOf = (offer: CargoOffer) =>
+      offer.marginPerContainer ??
+      (offer.buyPricePerContainer
+        ? offer.payoutPerContainer - offer.buyPricePerContainer
+        : offer.payoutPerContainer);
+    const ranked = [...offers].sort((a, b) => marginOf(b) - marginOf(a));
+    const positiveOnly =
+      routeMode === 'port_to_port' ? ranked.filter((o) => marginOf(o) > 0) : ranked;
+    const pool = positiveOnly.length > 0 ? positiveOnly : ranked;
+    let remaining = maxLoadCap;
+    const picked: string[] = [];
+    for (const offer of pool) {
+      if (remaining <= 0) break;
+      picked.push(offer.id);
+      remaining -= Math.min(remaining, offer.containers);
+    }
+    setSelectedOfferIds(picked);
   };
 
   return (
@@ -772,7 +1205,10 @@ export function RoutePlannerPanel({
           <div className="flex items-center justify-between gap-2">
             <span className="text-slate-600 dark:text-slate-300 font-bold flex items-center gap-1.5">
               <Box className="w-3.5 h-3.5 text-amber-500" />
-              Ruim: {holdUsed}/{maxContainers} ({holdFree} vrij)
+              Ruim: {totalOnBoard}/{maxContainers} TEU
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                ({Math.max(0, maxContainers - totalOnBoard)} vrij)
+              </span>
             </span>
             {originLoc.kind === 'port' && onOpenDailyMarket && (
               <button
@@ -784,24 +1220,204 @@ export function RoutePlannerPanel({
               </button>
             )}
           </div>
-          {holdEntries.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {holdEntries.map((item) => (
-                <span
-                  key={item.goodId}
-                  className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-[10px] font-bold text-amber-900 dark:text-amber-200"
-                >
-                  {item.qty}× {item.name}
-                </span>
-              ))}
-            </div>
-          ) : (
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Ruim is leeg. Koop goederen in de Dagmarkt om ze elders duurder te verkopen.
+          {maxContainers > 0 && (
+            <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden p-0.5 flex gap-0.5">
+              {holdUsed > 0 && (
+                <div
+                  className="h-full rounded-full bg-amber-500 transition-all"
+                  style={{ width: `${Math.min(100, (holdUsed / maxContainers) * 100)}%` }}
+                  title={`Eigen lading: ${holdUsed} TEU`}
+                />
+              )}
+              {loadedContainers > 0 && (
+                <div
+                  className="h-full rounded-full bg-sky-500 transition-all"
+                  style={{ width: `${Math.min(100, (loadedContainers / maxContainers) * 100)}%` }}
+                  title={`Extra deal: ${loadedContainers} TEU`}
+                />
+              )}
             </div>
           )}
+          {(() => {
+            const contractQty = Object.values(ship.contractCargo || {}).reduce(
+              (sum, v) => sum + (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0),
+              0
+            );
+            return (
+              <>
+                {contractQty > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    <span className="px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-500/25 text-[10px] font-bold text-indigo-900 dark:text-indigo-200">
+                      {contractQty}× Contractlading (niet verkoopbaar op dagmarkt)
+                    </span>
+                  </div>
+                )}
+                {holdEntries.length > 0 ? (
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap gap-1">
+                      {holdEntries.map((item) => (
+                        <span
+                          key={item.goodId}
+                          className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                        >
+                          {item.qty}× {item.name}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="text-[11px] text-amber-800 dark:text-amber-300 font-medium leading-snug">
+                      Deze {holdUsed} containers aan boord varen automatisch mee!{' '}
+                      {holdFree > 0
+                        ? `Extra deals vullen alleen de ${holdFree} vrije ${holdFree === 1 ? 'plek' : 'plekken'} op.`
+                        : 'Je ruim zit vol — klik direct op Uitvaren!'}
+                    </div>
+                  </div>
+                ) : contractQty > 0 ? (
+                  <div className="text-[11px] text-indigo-800 dark:text-indigo-300 font-medium leading-snug">
+                    Je {contractQty} contractcontainers varen automatisch mee!{' '}
+                    {holdFree > 0
+                      ? `Nog ${holdFree} ${holdFree === 1 ? 'plek' : 'plekken'} vrij.`
+                      : 'Je ruim zit vol — klik direct op Uitvaren!'}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Ruim is leeg. Koop goederen in de Dagmarkt of kies hieronder een deal om te vullen.
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
       </div>
+
+      {/* Gepauzeerde eindbestemming na tussenstop */}
+      {ship.pausedVoyage && (() => {
+        const paused = ship.pausedVoyage;
+        const pausedDestLoc = getLocationById(
+          paused.destinationPortId,
+          customPorts,
+          customRigs,
+          customFuelStations
+        );
+        const pausedPlan =
+          paused.destinationPortId !== originLoc.id
+            ? computeVoyagePlan(
+                originLoc.id,
+                paused.destinationPortId,
+                ship,
+                [],
+                customPorts,
+                customRigs,
+                customFuelStations
+              )
+            : null;
+        const pausedBuilt = builtPorts[paused.destinationPortId];
+        const pausedTooShallow = Boolean(
+          pausedBuilt && !canPortHandleShip(pausedBuilt, ship.classId)
+        );
+        const pausedHasFuel = pausedPlan ? ship.fuelLiters >= pausedPlan.fuelLiters : false;
+        const canResume =
+          Boolean(onResumeVoyage) &&
+          Boolean(pausedPlan?.withinShipRange) &&
+          !pausedTooShallow &&
+          pausedHasFuel &&
+          !busy;
+
+        return (
+          <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-300 dark:border-amber-600/70 space-y-2.5 shadow-sm">
+            <div className="flex items-start gap-2">
+              <RotateCcw className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-950 dark:text-amber-100 leading-snug">
+                <div className="font-extrabold">Tussenstop in {originLoc.name}</div>
+                <div className="mt-0.5">
+                  Oorspronkelijke eindbestemming:{' '}
+                  <strong>{pausedDestLoc?.name || paused.destinationPortId}</strong>
+                  {paused.totalContainers > 0 && ` (${paused.totalContainers} deal-containers bewaard)`}.
+                </div>
+                {pausedPlan && (
+                  <div className="text-[10px] text-amber-800 dark:text-amber-300 mt-1 tabular-nums">
+                    Nog {formatDurationHours(pausedPlan.durationHours)} ·{' '}
+                    {Math.ceil(pausedPlan.fuelLiters).toLocaleString('nl-NL')} L brandstof nodig
+                  </div>
+                )}
+              </div>
+            </div>
+            {pausedPlan && !pausedHasFuel && (
+              <div className="text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                Te weinig brandstof ({Math.floor(ship.fuelLiters).toLocaleString('nl-NL')} L in tank). Tank eerst bij.
+              </div>
+            )}
+            {pausedTooShallow && (
+              <div className="text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                Uw eigen haven in {pausedDestLoc?.name} is te ondiep voor dit schip.
+              </div>
+            )}
+            {pausedPlan && !pausedPlan.withinShipRange && (
+              <div className="text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                Eindbestemming ligt buiten bereik vanaf deze tussenstop ({pausedPlan.durationHours}u, max {pausedPlan.maxShipHours}u).
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              {onResumeVoyage && (
+                <button
+                  type="button"
+                  disabled={!canResume}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await onResumeVoyage(ship.id);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="flex-1 py-2 px-3 bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 border-b-2 border-emerald-700 disabled:border-slate-300 text-slate-950 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>Reis hervatten naar {pausedDestLoc?.name || 'eindbestemming'}</span>
+                </button>
+              )}
+              {onCancelPausedVoyage && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await onCancelPausedVoyage(ship.id);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="py-2 px-3 bg-white hover:bg-rose-50 dark:bg-[#09131d] dark:hover:bg-rose-950/30 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs rounded-xl cursor-pointer shrink-0"
+                >
+                  Annuleren
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      <RouteScheduleCard
+        ship={ship}
+        balance={balance}
+        builtPorts={builtPorts}
+        customPorts={customPorts}
+        customRigs={customRigs}
+        customFuelStations={customFuelStations}
+        allPorts={allPorts}
+        allRigs={allRigs}
+        allFuelStations={allFuelStations}
+        isDockedIdle={true}
+        onAddStop={onScheduleAddStop}
+        onRemoveStop={onScheduleRemoveStop}
+        onMoveStop={onScheduleMoveStop}
+        onClearSchedule={onScheduleClear}
+        onToggleAuto={onScheduleToggleAuto}
+        onStartNextStop={onScheduleStartNextStop}
+        onSelectForCargoPlanning={(id) => {
+          if (id !== originLoc.id) setDestPortId(id);
+        }}
+      />
 
       {/* Destination Selector */}
       <div className="space-y-1.5">
@@ -1093,7 +1709,7 @@ export function RoutePlannerPanel({
 
           {offers.length > 0 && (
             <>
-              <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
                 <span className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                   <Box className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
                   <span>
@@ -1101,28 +1717,58 @@ export function RoutePlannerPanel({
                       ? 'Voedselmiddelen verkopen'
                       : routeMode === 'from_own_rig'
                         ? 'Ruwe Olie inkopen & verhandelen'
-                        : 'Dagmarkt · Vraag & Aanbod'}
+                        : holdUsed > 0
+                          ? `Extra deals (${holdFree} vrij)`
+                          : 'Dagmarkt · Vraag & Aanbod'}
                   </span>
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {maxLoadCap > 0 && remCap > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleAutoFillOffers}
+                      className="px-2 py-0.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/30 text-[10px] font-bold text-emerald-800 dark:text-emerald-300 cursor-pointer"
+                    >
+                      {holdUsed > 0 ? `Vul rest (${remCap})` : 'Max vullen'}
+                    </button>
+                  )}
+                  {selectedOfferIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOfferIds([])}
+                      className="px-2 py-0.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      Wissen
+                    </button>
+                  )}
                   {routeMode === 'port_to_port' && onOpenDailyMarket && (
                     <button
                       type="button"
                       onClick={onOpenDailyMarket}
                       className="px-2 py-0.5 rounded-lg bg-violet-100 hover:bg-violet-200 dark:bg-violet-500/20 dark:hover:bg-violet-500/30 text-[10px] font-bold text-violet-700 dark:text-violet-300 cursor-pointer"
                     >
-                      Marktoverzicht
+                      Markt
                     </button>
                   )}
                   <span className="px-2 py-0.5 rounded-lg bg-amber-400/20 font-mono font-bold text-amber-700 dark:text-amber-300 tabular-nums">
-                    {loadedContainers}/{maxLoadCap} TEU
+                    {totalOnBoard}/{maxContainers} TEU
                   </span>
                 </div>
               </div>
 
+              {holdFree === 0 && (
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/60 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                  Je ruim zit al helemaal vol ({holdUsed}/{maxContainers} TEU eigen lading). Klik hieronder direct op Uitvaren!
+                </div>
+              )}
+
               <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
                 {offers.map((offer) => {
                   const checked = selectedOfferIds.includes(offer.id);
+                  const willLoad = checked
+                    ? allocatedByOfferId[offer.id] || 0
+                    : Math.min(remCap, offer.containers);
+                  const disabledOffer = !checked && (maxLoadCap <= 0 || remCap <= 0);
                   const margin =
                     offer.marginPerContainer ??
                     (offer.buyPricePerContainer
@@ -1132,11 +1778,14 @@ export function RoutePlannerPanel({
                     <button
                       key={offer.id}
                       type="button"
+                      disabled={disabledOffer}
                       onClick={() => toggleOffer(offer.id)}
-                      className={`w-full text-left p-2.5 rounded-xl border-2 text-xs transition-all cursor-pointer ${
+                      className={`w-full text-left p-2.5 rounded-xl border-2 text-xs transition-all ${
                         checked
-                          ? 'bg-amber-400/15 border-amber-400 text-slate-900 dark:text-white shadow-sm'
-                          : 'bg-slate-50 dark:bg-[#0b1622] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                          ? 'bg-amber-400/15 border-amber-400 text-slate-900 dark:text-white shadow-sm cursor-pointer'
+                          : disabledOffer
+                            ? 'bg-slate-50/70 dark:bg-[#0b1622]/60 border-slate-200/70 dark:border-slate-800/70 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-65'
+                            : 'bg-slate-50 dark:bg-[#0b1622] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 cursor-pointer'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -1168,6 +1817,16 @@ export function RoutePlannerPanel({
                             : `${offer.category} · ${offer.containers} containers beschikbaar`}
                         </span>
                         <div className="flex items-center gap-1">
+                          {checked && willLoad > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-[9px] font-bold text-sky-800 dark:text-sky-200 tabular-nums">
+                              Laadt {willLoad} TEU
+                            </span>
+                          )}
+                          {disabledOffer && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[9px] font-bold text-slate-500 dark:text-slate-400">
+                              Ruim vol
+                            </span>
+                          )}
                           {offer.originStatus === 'overschot' && (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-[9px] font-bold text-emerald-700 dark:text-emerald-300">
                               Goedkoop
@@ -1187,6 +1846,14 @@ export function RoutePlannerPanel({
 
               {loadedContainers > 0 && (
                 <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 space-y-1 text-xs tabular-nums">
+                  {holdUsed > 0 && (
+                    <div className="flex items-center justify-between pb-1.5 mb-1 border-b border-slate-200 dark:border-slate-800 text-amber-800 dark:text-amber-300 font-bold">
+                      <span>Totaal aan boord</span>
+                      <span className="font-mono">
+                        {totalOnBoard}/{maxContainers} TEU ({holdUsed} eigen + {loadedContainers} deal)
+                      </span>
+                    </div>
+                  )}
                   {cargoPurchaseCost > 0 && (
                     <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
                       <span>Inkoop vracht ({loadedContainers} TEU)</span>
@@ -1309,13 +1976,19 @@ export function RoutePlannerPanel({
                   ? 'Te weinig brandstof om te vertrekken'
                   : loadedContainers === 0
                     ? holdUsed > 0
-                      ? `Uitvaren met lading (${holdUsed} containers)`
+                      ? `Uitvaren met ${holdUsed}/${maxContainers} TEU`
                       : 'Leeg Uitvaren (Tanken / Repositioneren)'
                     : routeMode === 'to_public_rig'
-                      ? 'Voedsel Laden & Uitvaren!'
+                      ? holdUsed > 0
+                        ? `Voedsel & eigen (${totalOnBoard}/${maxContainers} TEU) uitvaren`
+                        : `Voedsel Laden & Uitvaren (${loadedContainers}/${maxContainers} TEU)`
                       : routeMode === 'from_own_rig'
-                        ? 'Ruwe Olie Inkopen & Uitvaren!'
-                        : 'Laden & Uitvaren!'}
+                        ? holdUsed > 0
+                          ? `Olie & eigen (${totalOnBoard}/${maxContainers} TEU) uitvaren`
+                          : `Ruwe Olie Inkopen (${loadedContainers}/${maxContainers} TEU)`
+                        : holdUsed > 0
+                          ? `Uitvaren: ${totalOnBoard}/${maxContainers} TEU (${holdUsed} eigen + ${loadedContainers} deal)`
+                          : `Laden & Uitvaren (${loadedContainers}/${maxContainers} TEU)`}
             </span>
           </button>
         </div>

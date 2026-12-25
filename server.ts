@@ -1359,10 +1359,13 @@ function advanceCompanySimulation(company: CompanyState, nowMs: number, override
             ship.activityDurationHours = 0;
             ship.assignedStationId = null;
             ship.inLigplaats = false;
+            const holdOnBoard = getShipUsedCargo(ship);
             appendLog(
               company,
               'voyage',
-              `${ship.name} geladen en vertrokken van ${originName} naar ${destName} (${v.totalContainers} containers, ${v.durationHours}u).`
+              holdOnBoard > 0
+                ? `${ship.name} geladen en vertrokken van ${originName} naar ${destName} (${v.totalContainers} deal + ${holdOnBoard} eigen = ${v.totalContainers + holdOnBoard} TEU, ${v.durationHours}u).`
+                : `${ship.name} geladen en vertrokken van ${originName} naar ${destName} (${v.totalContainers} containers, ${v.durationHours}u).`
             );
           } else if (ship.activity === 'unloading') {
             const pv = ship.pendingVoyage;
@@ -1404,12 +1407,17 @@ function advanceCompanySimulation(company: CompanyState, nowMs: number, override
                 ship.totalProfit += netRevenue;
                 const cargoKindLabel =
                   pv.cargoMode === 'oil_trade' ? 'Ruwe Olie verkocht' : 'ontladen';
+                const remainingHold = getShipUsedCargo(ship);
+                const holdReminder =
+                  remainingHold > 0
+                    ? ` · ${remainingHold} eigen gekochte containers blijven aan boord (verkoop in Markt & Handel).`
+                    : '';
                 appendLog(
                   company,
                   'voyage',
                   `${ship.name} ${cargoKindLabel} in ${destPort?.name || 'haven'} (${
                     isOwnDest ? 'eigen haven' : 'stadshaven'
-                  } · €${fees.unloadingFee.toLocaleString('nl-NL')} ontlaadkosten -> +€${netRevenue.toLocaleString('nl-NL')} netto, ${containers} containers).`
+                  } · €${fees.unloadingFee.toLocaleString('nl-NL')} ontlaadkosten -> +€${netRevenue.toLocaleString('nl-NL')} netto, ${containers} containers)${holdReminder}`
                 );
               }
             }
@@ -3484,14 +3492,18 @@ app.post('/api/game/voyage/start', requireAuth, (req: AuthedRequest, res: Respon
         `${ship.name} pompt ${totalContainers} TEU Ruwe Olie in bij ${originName} (-€${purchaseCostPaid.toLocaleString('nl-NL')} inkoop) en vaart naar ${destName}.`
       );
     } else {
+      const holdSuffix =
+        holdUsed > 0
+          ? ` (+ ${holdUsed} eigen al aan boord = ${totalContainers + holdUsed} TEU)`
+          : '';
       appendLog(
         ctx.company,
         'voyage',
         startedImmediately
-          ? `${ship.name} laadt in ${originName} (${
+          ? `${ship.name} laadt ${totalContainers} deal-containers${holdSuffix} in ${originName} (${
               originBuilt ? 'eigen haven' : 'stadshaven'
             } · €${loadingFeePaid.toLocaleString('nl-NL')} inlaadkosten) voor vertrek naar ${destName}.`
-          : `${ship.name} staat in de wachtrij voor een vrije laadplaats in ${originName}.`
+          : `${ship.name} staat in de wachtrij voor een vrije laadplaats in ${originName}${holdSuffix}.`
       );
     }
   }

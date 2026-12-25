@@ -6,6 +6,7 @@ import {
   type MarketTrend,
   TRADE_GOODS,
 } from './dailyMarket.ts';
+import type { ShippingContract } from './contracts.ts';
 
 export type ShipClassId = 'coaster' | 'handimax' | 'panamax' | 'ulcv';
 
@@ -144,8 +145,21 @@ export interface ActiveVoyage {
   purchaseCostPaid?: number;
   loadingFeePaid?: number;
   afterUnloadAction?: 'ligplaats' | 'stay_station'; // per vaarrit: naar ligplaats varen of in laadstation blijven liggen
+  isStopoverLeg?: boolean; // true tijdens koers naar een tussenstop
+  savedDestination?: SavedStopoverDestination | null; // bewaarde oorspronkelijke eindbestemming tijdens tussenstop
   eventChecked: boolean;
   eventTriggered: boolean;
+}
+
+export interface SavedStopoverDestination {
+  destinationPortId: string;
+  cargo: ActiveVoyage['cargo'];
+  totalContainers: number;
+  expectedPayout: number;
+  cargoMode?: VoyageCargoMode;
+  purchaseCostPaid?: number;
+  loadingFeePaid?: number;
+  afterUnloadAction?: 'ligplaats' | 'stay_station';
 }
 
 export interface RefuelDivertState {
@@ -213,6 +227,9 @@ export interface BuiltPort {
   builtAtMs: number;
 }
 
+export const ROUTE_SCHEDULE_STOP_FEE_EUR = 10_000;
+export const MAX_ROUTE_SCHEDULE_STOPS = 12;
+
 export interface PlayerShip {
   id: string;
   name: string;
@@ -230,7 +247,11 @@ export interface PlayerShip {
   assignedStationId: string | null;
   inLigplaats?: boolean; // true als het schip in een ligplaats van currentPortId ligt
   pendingVoyage: ActiveVoyage | null;
+  pausedVoyage?: SavedStopoverDestination | null; // bewaarde eindbestemming zolang schip in tussenstop ligt
+  routeSchedule?: string[]; // wachtrij van geplande bestemmingen (€10.000 per extra stop)
+  autoFollowSchedule?: boolean; // indien true vaart het schip automatisch door naar de volgende stop
   cargoHold: Record<string, number>; // gekochte containers aan boord (blijven tot speler verkoopt)
+  contractCargo?: Record<string, number>; // contractlading (neemt ruimte in, niet verkoopbaar op dagmarkt)
   totalVoyages: number;
   totalProfit: number;
 }
@@ -264,6 +285,8 @@ export interface CompanyState {
   totalContainersDelivered: number;
   piratesRepelled: number;
   simElapsedHours?: number; // verstreken speluren (elke 24u = nieuwe speldag)
+  contracts?: ShippingContract[]; // actieve vrachtcontracten (max 3, opgeslagen in Firestore saves/{uid})
+  nextContractAtMs?: number | null; // tijdstip voor volgende contract (null = gepauzeerd bij 3)
   lastTickMs: number;
 }
 
@@ -1707,7 +1730,7 @@ export function sanitizeCargoHold(
   return clean;
 }
 
-export function getShipUsedCargo(ship: PlayerShip): number {
+export function getShipMarketCargo(ship: PlayerShip): number {
   const hold = ship.cargoHold;
   if (!hold || typeof hold !== 'object') return 0;
   let sum = 0;
@@ -1716,6 +1739,21 @@ export function getShipUsedCargo(ship: PlayerShip): number {
     if (Number.isFinite(qty) && qty > 0) sum += Math.floor(qty);
   }
   return Math.max(0, sum);
+}
+
+export function getShipContractCargoUsed(ship: PlayerShip): number {
+  const cc = ship.contractCargo;
+  if (!cc || typeof cc !== 'object') return 0;
+  let sum = 0;
+  for (const rawQty of Object.values(cc)) {
+    const qty = Number(rawQty);
+    if (Number.isFinite(qty) && qty > 0) sum += Math.floor(qty);
+  }
+  return Math.max(0, sum);
+}
+
+export function getShipUsedCargo(ship: PlayerShip): number {
+  return getShipMarketCargo(ship) + getShipContractCargoUsed(ship);
 }
 
 export function getShipFreeCargo(ship: PlayerShip): number {
@@ -1933,6 +1971,68 @@ export function computeVoyagePlan(
   // Shortened voyage times (~1.6x faster): short hops ~0.3–1.6h, transoceanic routes cap at 24.0h
   const rawHours = distanceNm / (effectiveSpeed * 19.5);
   const durationHours = Number(Math.min(24, Math.max(0.25, rawHours)).toFixed(2));
+  const fuelLiters = Number(
+    (distanceNm * getShipFuelPerNm(ship) * weather.fuelMultiplier).toFixed(1)
+  );
+  const spec = SHIP_CLASSES[ship.classId];
+  const withinShipRange = durationHours <= spec.maxVoyageHours;
+  const longVoyageEventsEnabled = durationHours > 3.0;
+
+  return {
+    waypoints,
+    distanceNm,
+    durationHours,
+    fuelLiters,
+    weather,
+    hasPirateRisk,
+    withinShipRange,
+    longVoyageEventsEnabled,
+    maxShipHours: spec.maxVoyageHours,
+  };
+}
+
+/**
+ * Berekent een nieuwe route vanaf een willekeurige open-water positie (bij koerswijziging of tussenstop).
+ */
+export function computeReroutePlan(
+  fromLon: number,
+  fromLat: number,
+  destinationPortId: string,
+  ship: PlayerShip,
+  weatherCells: WeatherCell[],
+  customPorts?: PortCity[],
+  customRigs?: OilRig[],
+  customFuelStations?: FuelStation[]
+) {
+  const destCoords = getNodeCoords(
+    destinationPortId,
+    customPorts,
+    customRigs,
+    customFuelStations
+  );
+  const { waypoints, distanceNm } = computeWaterRoute(
+    fromLon,
+    fromLat,
+    destCoords.lon,
+    destCoords.lat
+  );
+  const destLoc = getLocationById(
+    destinationPortId,
+    customPorts,
+    customRigs,
+    customFuelStations
+  );
+  const passesPirateCorridor = waypoints.some(([lon, lat]) => {
+    if (lon >= 36 && lon <= 54 && lat >= 9 && lat <= 24) return true;
+    if (lon >= -4 && lon <= 10 && lat >= -2 && lat <= 8) return true;
+    if (lon >= 98 && lon <= 105 && lat >= 0 && lat <= 6) return true;
+    return false;
+  });
+  const hasPirateRisk = passesPirateCorridor || Boolean(destLoc?.pirateRiskZone);
+  const weather = evaluateRouteWeather(waypoints, weatherCells);
+  const effectiveSpeed = getShipSpeedKnots(ship) * weather.speedMultiplier;
+  const rawHours = distanceNm / (effectiveSpeed * 19.5);
+  const durationHours = Number(Math.min(24, Math.max(0.15, rawHours)).toFixed(2));
   const fuelLiters = Number(
     (distanceNm * getShipFuelPerNm(ship) * weather.fuelMultiplier).toFixed(1)
   );
@@ -2174,6 +2274,7 @@ export function createStarterShip(
     inLigplaats: false,
     pendingVoyage: null,
     cargoHold: {},
+    contractCargo: {},
     totalVoyages: 0,
     totalProfit: 0,
   };

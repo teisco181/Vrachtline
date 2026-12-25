@@ -4,6 +4,7 @@ import {
   Anchor,
   BookOpen,
   Check,
+  ClipboardList,
   Coins,
   Compass,
   LogOut,
@@ -69,6 +70,9 @@ const PortManagerModal = lazy(() =>
 const DailyMarketModal = lazy(() =>
   import('./components/DailyMarketModal').then((m) => ({ default: m.DailyMarketModal }))
 );
+const ContractsModal = lazy(() =>
+  import('./components/ContractsModal').then((m) => ({ default: m.ContractsModal }))
+);
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
@@ -83,11 +87,20 @@ import {
 import { getGameDayNumber } from './shared/dailyMarket';
 import {
   getLocalActiveSession,
+  getLocalUserJoinedAt,
+  getLocalUserMemberSummary,
+  getLocalUserPartyCode,
+  leaveCloudPartyLocal,
   localDeleteAccount,
   localGameAction,
   localLogout,
   tickLocalSimulation,
 } from './lib/localBackend';
+import {
+  isSyncing,
+  queuePartyMemberSync,
+  subscribeToCloudParty,
+} from './lib/cloud';
 
 type SidebarTab = 'route' | 'fleet' | 'logs';
 
@@ -164,6 +177,10 @@ export default function App() {
   const [user, setUser] = useState<{ id: string; username: string } | null>(null);
   const [company, setCompany] = useState<CompanyState | null>(null);
   const [party, setParty] = useState<PartyFullState | null>(null);
+  const [activePartyCode, setActivePartyCode] = useState<string | null>(null);
+  const myMemberColorRef = useRef<string>('#F59E0B');
+  const activePartyCodeRef = useRef<string | null>(null);
+  activePartyCodeRef.current = activePartyCode;
   const [portMarkets, setPortMarkets] = useState<PortMarket[]>([]);
   const [authChecking, setAuthChecking] = useState(true);
 
@@ -189,6 +206,7 @@ export default function App() {
   }>(initialUi.current.portModalState);
   const [partyModalOpen, setPartyModalOpen] = useState(initialUi.current.partyModalOpen);
   const [dailyMarketOpen, setDailyMarketOpen] = useState(false);
+  const [contractsOpen, setContractsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [renamingShipId, setRenamingShipId] = useState<string | null>(null);
@@ -253,6 +271,7 @@ export default function App() {
           setUser(localSession.user);
           setCompany(localSession.company);
           setParty(localSession.party || null);
+          setActivePartyCode(getLocalUserPartyCode(localSession.user.id));
           setPortMarkets(localSession.portMarkets || []);
         }
       };
@@ -365,7 +384,18 @@ export default function App() {
         const res = tickLocalSimulation(user.id);
         if (res) {
           setCompany({ ...res.company });
-          setParty(res.party);
+          if (!res.useCloudParty) {
+            setParty(res.party);
+          } else if (activePartyCodeRef.current) {
+            const summary = getLocalUserMemberSummary(user.id, myMemberColorRef.current);
+            if (summary) {
+              queuePartyMemberSync(
+                activePartyCodeRef.current,
+                summary,
+                getLocalUserJoinedAt(user.id)
+              );
+            }
+          }
           setPortMarkets([...res.portMarkets]);
         }
       };
@@ -443,6 +473,37 @@ export default function App() {
     };
   }, [token, user, isLocalMode]);
 
+  // Live Firestore subscription for party state, members, ship positions & chat (cross-device!)
+  useEffect(() => {
+    if (!user || !isLocalMode || !activePartyCode || !isSyncing(user.id)) {
+      return;
+    }
+
+    const unsubscribe = subscribeToCloudParty(
+      activePartyCode,
+      (liveParty) => {
+        if (!liveParty) {
+          const restored = leaveCloudPartyLocal(user.id);
+          if (restored) setCompany({ ...restored });
+          setActivePartyCode(null);
+          setParty(null);
+          showError('De party bestaat niet meer. Je speelt weer verder in singleplayer.');
+          return;
+        }
+        const me = liveParty.members.find((m) => m.userId === user.id);
+        if (me?.color) myMemberColorRef.current = me.color;
+        setParty(liveParty);
+      },
+      (err) => {
+        console.error('Party listener error:', err);
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [user, isLocalMode, activePartyCode, showError]);
+
   const apiPost = useCallback(
     async (url: string, body: unknown) => {
       if (!token || !user) return null;
@@ -457,7 +518,7 @@ export default function App() {
           throw new Error(localRes.data.error || 'Request failed');
         }
         if (localRes.data.company) setCompany({ ...localRes.data.company });
-        if ('party' in localRes.data) setParty(localRes.data.party);
+        if ('party' in localRes.data && !isSyncing(user.id)) setParty(localRes.data.party);
         return localRes.data;
       }
 
@@ -537,6 +598,18 @@ export default function App() {
     await apiPost('/api/game/market/sell', { shipId, goodId, amount });
   };
 
+  const handlePickupContract = async (contractId: string, shipId: string) => {
+    await apiPost('/api/game/contract/pickup', { contractId, shipId });
+  };
+
+  const handleDeliverContract = async (contractId: string, shipId: string) => {
+    await apiPost('/api/game/contract/deliver', { contractId, shipId });
+  };
+
+  const handleRejectContract = async (contractId: string) => {
+    await apiPost('/api/game/contract/reject', { contractId });
+  };
+
   const handleStartVoyage = async (
     shipId: string,
     destinationPortId: string,
@@ -549,6 +622,53 @@ export default function App() {
       selectedOfferIds,
       afterUnloadAction,
     });
+    setPreviewWaypoints(null);
+  };
+
+  const handleRerouteVoyage = async (
+    shipId: string,
+    destinationPortId: string,
+    mode: 'new_destination' | 'stopover'
+  ) => {
+    await apiPost('/api/game/voyage/reroute', { shipId, destinationPortId, mode });
+    setPreviewWaypoints(null);
+  };
+
+  const handleResumeVoyage = async (shipId: string) => {
+    await apiPost('/api/game/voyage/resume', { shipId });
+    setPreviewWaypoints(null);
+  };
+
+  const handleCancelPausedVoyage = async (shipId: string) => {
+    await apiPost('/api/game/voyage/cancel-paused', { shipId });
+  };
+
+  const handleScheduleAddStop = async (shipId: string, destinationPortId: string) => {
+    await apiPost('/api/game/voyage/schedule/add', { shipId, destinationPortId });
+  };
+
+  const handleScheduleRemoveStop = async (shipId: string, index: number) => {
+    await apiPost('/api/game/voyage/schedule/remove', { shipId, index });
+  };
+
+  const handleScheduleMoveStop = async (
+    shipId: string,
+    index: number,
+    direction: 'up' | 'down'
+  ) => {
+    await apiPost('/api/game/voyage/schedule/move', { shipId, index, direction });
+  };
+
+  const handleScheduleClear = async (shipId: string) => {
+    await apiPost('/api/game/voyage/schedule/clear', { shipId });
+  };
+
+  const handleScheduleToggleAuto = async (shipId: string, autoFollow: boolean) => {
+    await apiPost('/api/game/voyage/schedule/toggle-auto', { shipId, autoFollow });
+  };
+
+  const handleScheduleStartNext = async (shipId: string) => {
+    await apiPost('/api/game/voyage/schedule/next', { shipId });
     setPreviewWaypoints(null);
   };
 
@@ -701,6 +821,7 @@ export default function App() {
           setUser(payload.user);
           setCompany(payload.company);
           setParty(payload.party);
+          setActivePartyCode((payload as any).activePartyCode ?? null);
           setPortMarkets(payload.portMarkets || []);
         }}
       />
@@ -774,6 +895,7 @@ export default function App() {
                 setUser(null);
                 setCompany(null);
                 setParty(null);
+                setActivePartyCode(null);
                 setSidebarTab('route');
                 setMobilePane('map');
                 setShipyardState({ open: false, tab: 'buy', shipId: null });
@@ -823,6 +945,14 @@ export default function App() {
           >
             <TrendingUp className="w-4 h-4" />
             <span>Dagmarkt</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setContractsOpen(true)}
+            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-indigo-400 hover:bg-indigo-300 text-slate-950 border-b-4 border-indigo-600 shadow-sm cursor-pointer"
+          >
+            <ClipboardList className="w-4 h-4" />
+            <span>Contracten ({company.contracts?.length ?? 0})</span>
           </button>
           <button
             type="button"
@@ -891,6 +1021,7 @@ export default function App() {
               setUser(null);
               setCompany(null);
               setParty(null);
+              setActivePartyCode(null);
               setSidebarTab('route');
               setMobilePane('map');
               setShipyardState({ open: false, tab: 'buy', shipId: null });
@@ -1200,6 +1331,15 @@ export default function App() {
                   onPreviewWaypoints={setPreviewWaypoints}
                   onRefuel={handleRefuel}
                   onStartVoyage={handleStartVoyage}
+                  onRerouteVoyage={handleRerouteVoyage}
+                  onResumeVoyage={handleResumeVoyage}
+                  onCancelPausedVoyage={handleCancelPausedVoyage}
+                  onScheduleAddStop={handleScheduleAddStop}
+                  onScheduleRemoveStop={handleScheduleRemoveStop}
+                  onScheduleMoveStop={handleScheduleMoveStop}
+                  onScheduleClear={handleScheduleClear}
+                  onScheduleToggleAuto={handleScheduleToggleAuto}
+                  onScheduleStartNextStop={handleScheduleStartNext}
                   onMoveShipToLigplaats={handleMoveToLigplaats}
                   onOpenUpgrade={(shipId) =>
                     setShipyardState({ open: true, tab: 'upgrade', shipId })
@@ -1630,12 +1770,16 @@ export default function App() {
         <PartyModal
           token={token}
           currentUserId={user.id}
+          currentUsername={user.username}
           party={party}
           isLocalMode={isLocalMode}
           onClose={() => setPartyModalOpen(false)}
           onPartyUpdated={(data) => {
             if (data.company) setCompany({ ...data.company });
             setParty(data.party);
+            if ('activePartyCode' in data) {
+              setActivePartyCode(data.activePartyCode ?? null);
+            }
           }}
         />
       )}
@@ -1664,6 +1808,25 @@ export default function App() {
             setSidebarTab('route');
           }}
           onClose={() => setDailyMarketOpen(false)}
+        />
+      )}
+
+      {contractsOpen && (
+        <ContractsModal
+          contracts={company.contracts || []}
+          nextContractAtMs={company.nextContractAtMs ?? null}
+          ships={company.ships}
+          selectedShipId={selectedShipId}
+          onPickup={handlePickupContract}
+          onDeliver={handleDeliverContract}
+          onReject={handleRejectContract}
+          onPlanRoute={(shipId, destPortId) => {
+            if (shipId) setSelectedShipId(shipId);
+            setSelectedPortId(destPortId);
+            setSidebarTab('route');
+            setMobilePane('panel');
+          }}
+          onClose={() => setContractsOpen(false)}
         />
       )}
 
@@ -1727,6 +1890,7 @@ export default function App() {
             setUser(null);
             setCompany(null);
             setParty(null);
+            setActivePartyCode(null);
             setAuthInitialMode('register');
             setAuthNotice(
               'Je account is definitief verwijderd! Je kunt nu meteen een nieuw account aanmaken (ook met dezelfde gebruikersnaam en wachtwoord) om helemaal opnieuw te beginnen.'

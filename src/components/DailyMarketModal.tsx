@@ -18,6 +18,7 @@ import {
   formatDurationHours,
   formatEur,
   getAllPorts,
+  getShipContractCargoUsed,
   getShipFreeCargo,
   getShipMaxContainers,
   getShipUsedCargo,
@@ -194,6 +195,7 @@ export function DailyMarketModal({
 
   const shipMaxCargo = ship ? getShipMaxContainers(ship) : 0;
   const shipUsedCargo = ship ? getShipUsedCargo(ship) : 0;
+  const shipContractCargo = ship ? getShipContractCargoUsed(ship) : 0;
   const shipFreeCargo = ship ? getShipFreeCargo(ship) : 0;
   const shipDockedHere = Boolean(
     ship &&
@@ -432,6 +434,24 @@ export function DailyMarketModal({
                   {ship
                     ? `Alleen bekijken: ${ship.name} ligt niet stil in ${activePort?.name}. Kopen en verkopen kan alleen als je schip in deze haven ligt.`
                     : 'Selecteer een schip om te kunnen kopen en verkopen.'}
+                </div>
+              )}
+
+              {shipDockedHere && ship && shipUsedCargo > 0 && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-700/50 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+                  <span>
+                    <strong>{shipUsedCargo}/{shipMaxCargo} TEU</strong> aan boord van {ship.name}.
+                    {shipContractCargo > 0
+                      ? ` Waarvan ${shipContractCargo} TEU contractlading (niet verkoopbaar op de dagmarkt).`
+                      : ' Deze gekochte containers varen automatisch mee wanneer je vertrekt!'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] cursor-pointer shrink-0"
+                  >
+                    Terug naar route
+                  </button>
                 </div>
               )}
 

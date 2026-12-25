@@ -11,6 +11,7 @@ import {
   CompanyState,
   computePortCargoFees,
   computePortOccupancy,
+  computeReroutePlan,
   computeStationWorkHours,
   computeVoyagePlan,
   createBuiltPort,
@@ -40,7 +41,9 @@ import {
   getRemainingRigFoodQuota,
   getRequiredDepthForSize,
   getRequiredPortStaff,
+  getShipContractCargoUsed,
   getShipFreeCargo,
+  getShipMarketCargo,
   getShipMaxContainers,
   getShipSellValue,
   getShipSizeLabel,
@@ -62,6 +65,7 @@ import {
   isFuelStationId,
   isShipParkedInStation,
   MAP_REFUEL_PRICE_PER_LITER,
+  MAX_ROUTE_SCHEDULE_STOPS,
   OIL_RIG_BUILD_COST,
   OIL_RIG_FOOD_MAX_CONTAINERS,
   OIL_RIG_FOOD_RESET_HOURS,
@@ -69,6 +73,7 @@ import {
   OilRig,
   OWNED_REFUEL_PRICE_PER_LITER,
   PartyFullState,
+  PartyMemberSummary,
   PartyMode,
   PartySummary,
   PLAYER_COLORS,
@@ -81,6 +86,7 @@ import {
   PortStation,
   PortTier,
   PUBLIC_PORT_CRANES,
+  ROUTE_SCHEDULE_STOP_FEE_EUR,
   SHIP_CLASSES,
   SMALL_PORT_CRANES,
   SHIP_ZONES,
@@ -104,7 +110,13 @@ import {
   isPointOnWater,
 } from '../data/worldWaterCheck';
 
-import { queueUpload, isSyncing, cloudLogout, cloudDelete } from './cloud';
+import { queueUpload, isSyncing, cloudLogout, cloudDelete, setActiveCloudPartyContext } from './cloud';
+import {
+  CONTRACT_INTERVAL_MS,
+  MAX_ACTIVE_CONTRACTS,
+  releaseContractsForShip,
+  syncCompanyContracts,
+} from '../shared/contracts';
 
 const STORAGE_KEY = 'vrachtline_static_store_v1';
 
@@ -114,6 +126,9 @@ interface LocalUser {
   usernameLower: string;
   password: string;
   company: CompanyState;
+  singleplayerBackup?: CompanyState | null;
+  activePartyMode?: PartyMode | null;
+  activePartyJoinedAtMs?: number;
 }
 
 interface LocalParty {
@@ -301,7 +316,11 @@ function normalizeLocalCompany(company: CompanyState): CompanyState {
       security: Math.max(0, Math.min(spec.maxUpgradeLevel, Math.floor(s.upgrades?.security || 0))),
     };
     const shipMaxContainers = Math.min(spec.maxContainers, spec.baseContainers + s.upgrades.containers);
-    s.cargoHold = sanitizeCargoHold(s.cargoHold, shipMaxContainers);
+    if (!s.contractCargo || typeof s.contractCargo !== 'object') {
+      s.contractCargo = {};
+    }
+    const maxForMarket = Math.max(0, shipMaxContainers - getShipContractCargoUsed(s));
+    s.cargoHold = sanitizeCargoHold(s.cargoHold, maxForMarket);
 
     if (s.voyage) {
       const lv = s.voyage as unknown as { fuelConsumedTons?: number; estimatedFuelTons?: number };
@@ -394,6 +413,24 @@ function normalizeLocalCompany(company: CompanyState): CompanyState {
       s.assignedStationId = null;
     }
   }
+  syncCompanyContracts(
+    company,
+    Date.now(),
+    (newContract) => {
+      appendLog(
+        company,
+        'event',
+        `Nieuw contract beschikbaar: ${newContract.containers}× ${newContract.goodName} van ${newContract.originPortName} naar ${newContract.destPortName} (€${newContract.rewardEur.toLocaleString('nl-NL')}).`
+      );
+    },
+    (recovered) => {
+      appendLog(
+        company,
+        'event',
+        `Contract hersteld: ${recovered.containers}× ${recovered.goodName} staat weer klaar om op te halen in ${recovered.originPortName}.`
+      );
+    }
+  );
   return company;
 }
 
@@ -437,11 +474,27 @@ function loadStore(): LocalStore {
   return fresh;
 }
 
+function serializeUserSaveForCloud(store: LocalStore, u: LocalUser): string {
+  const rawCode = store.userPartyMap[u.id] ?? null;
+  const activePartyCode = rawCode && rawCode !== '__CREATING__' ? rawCode : null;
+  if (activePartyCode || u.singleplayerBackup) {
+    return JSON.stringify({
+      __vrachtlineSave: 2,
+      company: u.company,
+      singleplayerBackup: u.singleplayerBackup ?? null,
+      activePartyCode,
+      activePartyMode: u.activePartyMode ?? null,
+      activePartyJoinedAtMs: u.activePartyJoinedAtMs ?? null,
+    });
+  }
+  return JSON.stringify(u.company);
+}
+
 function saveStore(store: LocalStore) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
     const u = store.activeUserId ? store.users[store.activeUserId] : null;
-    if (u) queueUpload(u.id, JSON.stringify(u.company));
+    if (u) queueUpload(u.id, serializeUserSaveForCloud(store, u));
   } catch {
     // ignore storage quota errors
   }
@@ -908,6 +961,26 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
   const effectiveStartMs = Math.min(nowMs, rawLastTick);
   const dtSeconds = Math.max(0, Math.min(MAX_OFFLINE_SECONDS, (nowMs - effectiveStartMs) / 1000));
   company.lastTickMs = nowMs;
+  if (syncCompanyContracts(
+    company,
+    nowMs,
+    (newContract) => {
+      appendLog(
+        company,
+        'event',
+        `Nieuw contract beschikbaar: ${newContract.containers}× ${newContract.goodName} van ${newContract.originPortName} naar ${newContract.destPortName} (€${newContract.rewardEur.toLocaleString('nl-NL')}).`
+      );
+    },
+    (recovered) => {
+      appendLog(
+        company,
+        'event',
+        `Contract hersteld: ${recovered.containers}× ${recovered.goodName} staat weer klaar om op te halen in ${recovered.originPortName}.`
+      );
+    }
+  )) {
+    // contract state updated
+  }
   if (dtSeconds <= 0) return false;
 
   void overrideTimeScale;
@@ -1020,10 +1093,13 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
             ship.activityDurationHours = 0;
             ship.assignedStationId = null;
             ship.inLigplaats = false;
+            const holdOnBoard = getShipUsedCargo(ship);
             appendLog(
               company,
               'voyage',
-              `${ship.name} geladen en vertrokken van ${originName} naar ${destName} (${v.totalContainers} containers, ${v.durationHours}u).`
+              holdOnBoard > 0
+                ? `${ship.name} geladen en vertrokken van ${originName} naar ${destName} (${v.totalContainers} deal + ${holdOnBoard} eigen = ${v.totalContainers + holdOnBoard} TEU, ${v.durationHours}u).`
+                : `${ship.name} geladen en vertrokken van ${originName} naar ${destName} (${v.totalContainers} containers, ${v.durationHours}u).`
             );
           } else if (ship.activity === 'unloading') {
             const pv = ship.pendingVoyage;
@@ -1065,12 +1141,17 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
                 ship.totalProfit += netRevenue;
                 const cargoKindLabel =
                   pv.cargoMode === 'oil_trade' ? 'Ruwe Olie verkocht' : 'ontladen';
+                const remainingHold = getShipUsedCargo(ship);
+                const holdReminder =
+                  remainingHold > 0
+                    ? ` · ${remainingHold} eigen gekochte containers blijven aan boord (verkoop in Markt & Handel).`
+                    : '';
                 appendLog(
                   company,
                   'voyage',
                   `${ship.name} ${cargoKindLabel} in ${destPort?.name || 'haven'} (${
                     isOwnDest ? 'eigen haven' : 'stadshaven'
-                  } · €${fees.unloadingFee.toLocaleString('nl-NL')} ontlaadkosten -> +€${netRevenue.toLocaleString('nl-NL')} netto, ${containers} containers).`
+                  } · €${fees.unloadingFee.toLocaleString('nl-NL')} ontlaadkosten -> +€${netRevenue.toLocaleString('nl-NL')} netto, ${containers} containers)${holdReminder}`
                 );
               }
             }
@@ -1094,6 +1175,7 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
               ship.assignedStationId = null;
               ship.inLigplaats = false;
             }
+            tryAdvanceRouteSchedule(company, ship, [], stepNowMs);
           }
         }
       }
@@ -1237,6 +1319,51 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
         const arrivedVoyage = ship.voyage;
         ship.currentPortId = arrivedVoyage.destinationPortId;
         ship.voyage = null;
+        if (arrivedVoyage.isStopoverLeg) {
+          ship.pendingVoyage = null;
+          ship.pausedVoyage = arrivedVoyage.savedDestination ?? null;
+          ship.activity = 'idle';
+          ship.activityProgress = 0;
+          ship.activityDurationHours = 0;
+          ship.assignedStationId = null;
+          ship.inLigplaats = false;
+          const destId = arrivedVoyage.destinationPortId;
+          const destName =
+            getLocationById(
+              destId,
+              company.customPorts,
+              company.customRigs,
+              company.customFuelStations
+            )?.name || 'tussenstop';
+          const finalName = ship.pausedVoyage
+            ? getLocationById(
+                ship.pausedVoyage.destinationPortId,
+                company.customPorts,
+                company.customRigs,
+                company.customFuelStations
+              )?.name || 'eindbestemming'
+            : null;
+          if (company.ports[destId]) {
+            finalizeOwnPortBerthing(
+              company,
+              ship,
+              destId,
+              'ligplaats',
+              false,
+              `heeft tussenstop bereikt${finalName ? ` (eindbestemming: ${finalName})` : ''}`
+            );
+          } else {
+            appendLog(
+              company,
+              'voyage',
+              finalName
+                ? `Tussenstop bereikt: ${ship.name} ligt nu in ${destName}. Tank bij, handel of haal contracten op en klik op 'Reis hervatten' om door te varen naar ${finalName}.`
+                : `Tussenstop bereikt: ${ship.name} ligt nu in ${destName}.`
+            );
+          }
+          changed = true;
+          continue;
+        }
         if (arrivedVoyage.cargoMode === 'hold_transport' || arrivedVoyage.cargoMode === 'empty_reposition') {
           ship.pendingVoyage = null;
           ship.activity = 'idle';
@@ -1272,6 +1399,7 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
                 : `${ship.name} is aangekomen in ${destName}.`
             );
           }
+          tryAdvanceRouteSchedule(company, ship, [], stepNowMs);
         } else {
           ship.pendingVoyage = arrivedVoyage;
           ship.activity = 'queued_unload';
@@ -1289,59 +1417,225 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
   return changed;
 }
 
+function tryAdvanceRouteSchedule(
+  company: CompanyState,
+  ship: PlayerShip,
+  weatherCells: any[],
+  nowMs: number
+): boolean {
+  if (
+    ship.voyage ||
+    ship.refuelDivert ||
+    ship.pausedVoyage ||
+    ship.activity !== 'idle' ||
+    !ship.currentPortId ||
+    !Array.isArray(ship.routeSchedule) ||
+    ship.routeSchedule.length === 0
+  ) {
+    return false;
+  }
+
+  // Verwijder ongeldige of huidige locatie aan het begin van het schema
+  while (ship.routeSchedule.length > 0) {
+    const head = ship.routeSchedule[0];
+    const headLoc = getLocationById(
+      head,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    );
+    if (!headLoc || head === ship.currentPortId) {
+      ship.routeSchedule.shift();
+    } else {
+      break;
+    }
+  }
+  if (ship.routeSchedule.length === 0) return false;
+
+  const nextId = ship.routeSchedule[0];
+  const nextLoc = getLocationById(
+    nextId,
+    company.customPorts,
+    company.customRigs,
+    company.customFuelStations
+  );
+  if (!nextLoc) return false;
+
+  if (!ship.autoFollowSchedule) {
+    appendLog(
+      company,
+      'voyage',
+      `Vaarschema: volgende stop voor ${ship.name} is ${nextLoc.name} (${ship.routeSchedule.length} in wachtrij). Klik op 'Volgende stop starten' om te vertrekken.`
+    );
+    return false;
+  }
+
+  const destBuilt = company.ports[nextId];
+  if (destBuilt && !canPortHandleShip(destBuilt, ship.classId)) {
+    appendLog(
+      company,
+      'event',
+      `Vaarschema gepauzeerd: eigen haven ${nextLoc.name} is te ondiep voor ${ship.name}.`
+    );
+    return false;
+  }
+
+  const plan = computeVoyagePlan(
+    ship.currentPortId,
+    nextId,
+    ship,
+    weatherCells,
+    company.customPorts,
+    company.customRigs,
+    company.customFuelStations
+  );
+  if (!plan.withinShipRange) {
+    appendLog(
+      company,
+      'event',
+      `Vaarschema gepauzeerd: ${nextLoc.name} ligt buiten het bereik van ${ship.name} (${plan.durationHours}u, max ${plan.maxShipHours}u).`
+    );
+    return false;
+  }
+  if (ship.fuelLiters < plan.fuelLiters) {
+    appendLog(
+      company,
+      'event',
+      `Vaarschema gepauzeerd: ${ship.name} heeft te weinig brandstof voor ${nextLoc.name} (${Math.ceil(plan.fuelLiters).toLocaleString('nl-NL')} L nodig). Tank eerst bij!`
+    );
+    return false;
+  }
+
+  const originPortId = ship.currentPortId;
+  const originName =
+    getLocationById(
+      originPortId,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    )?.name || 'haven';
+  const holdUsed = getShipUsedCargo(ship);
+  ship.routeSchedule.shift();
+  const prevBuilt = company.ports[originPortId];
+  const heldStationId = isShipParkedInStation(ship) && prevBuilt ? ship.assignedStationId : null;
+
+  ship.voyage = {
+    id: `voy-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+    originPortId,
+    destinationPortId: nextId,
+    waypoints: plan.waypoints,
+    distanceNm: plan.distanceNm,
+    durationHours: plan.durationHours,
+    startedAtMs: nowMs,
+    progress: 0,
+    fuelConsumedLiters: 0,
+    estimatedFuelLiters: plan.fuelLiters,
+    cargo: [],
+    totalContainers: 0,
+    expectedPayout: 0,
+    weatherImpact: plan.weather,
+    cargoMode: holdUsed > 0 ? 'hold_transport' : 'empty_reposition',
+    afterUnloadAction: 'ligplaats',
+    isStopoverLeg: false,
+    savedDestination: null,
+    eventChecked: false,
+    eventTriggered: false,
+  };
+  ship.currentPortId = null;
+  ship.assignedStationId = null;
+  ship.inLigplaats = false;
+  ship.activity = 'idle';
+  ship.activityProgress = 0;
+  ship.activityDurationHours = 0;
+  if (heldStationId) {
+    tryAllocateQueuedShipsAtPort(company, originPortId);
+  }
+  appendLog(
+    company,
+    'voyage',
+    `Vaarschema (auto): ${ship.name} vertrekt automatisch van ${originName} naar ${nextLoc.name} (${plan.durationHours}u, nog ${ship.routeSchedule.length} stops in lijst).`
+  );
+  return true;
+}
+
+function buildPublicMemberSummary(
+  u: LocalUser,
+  color: string
+): PartyMemberSummary {
+  const shipsValue = u.company.ships.reduce((s, sh) => s + getShipSellValue(sh), 0);
+  const ownedPortIds = Object.keys(u.company.ports || {});
+  const allPorts = getAllPorts(u.company.customPorts);
+  const ports = allPorts
+    .filter((p) => ownedPortIds.includes(p.id) || Boolean(p.isCustom))
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      lon: p.lon,
+      lat: p.lat,
+    }));
+  const rigs = (u.company.customRigs || [])
+    .filter((r) => r.isCustom)
+    .map((r) => ({ id: r.id, name: r.name, lon: r.lon, lat: r.lat }));
+  const fuelStations = (u.company.customFuelStations || [])
+    .filter((f) => f.isCustom)
+    .map((f) => ({ id: f.id, name: f.name, lon: f.lon, lat: f.lat }));
+
+  return {
+    userId: u.id,
+    username: u.username,
+    companyName: u.company.companyName,
+    color,
+    balance: Math.round(u.company.balance),
+    netWorth: Math.round(u.company.balance + shipsValue),
+    shipCount: u.company.ships.length,
+    totalContainersDelivered: u.company.totalContainersDelivered,
+    ships: u.company.ships.map((s) => {
+      if (s.voyage) {
+        const pos = interpolateShipPosition(s.voyage.waypoints, s.voyage.progress);
+        return {
+          id: s.id,
+          name: s.name,
+          classId: s.classId,
+          currentPortId: null,
+          lon: pos.lon,
+          lat: pos.lat,
+          headingDeg: pos.headingDeg,
+          inVoyage: true,
+          destinationPortId: s.voyage.destinationPortId,
+          progress: s.voyage.progress,
+        };
+      }
+      const p = s.currentPortId
+        ? getLocationById(
+            s.currentPortId,
+            u.company.customPorts,
+            u.company.customRigs,
+            u.company.customFuelStations
+          )
+        : undefined;
+      return {
+        id: s.id,
+        name: s.name,
+        classId: s.classId,
+        currentPortId: s.currentPortId,
+        lon: p ? p.lon : 0,
+        lat: p ? p.lat : 20,
+        headingDeg: 0,
+        inVoyage: false,
+        destinationPortId: null,
+        progress: 0,
+      };
+    }),
+    ports,
+    rigs,
+    fuelStations,
+  };
+}
+
 function serializeLocalParty(store: LocalStore, party: LocalParty): PartyFullState {
   const members = Object.values(store.users)
     .filter((u) => store.userPartyMap[u.id] === party.code)
-    .map((u, idx) => {
-      const shipsValue = u.company.ships.reduce((s, sh) => s + getShipSellValue(sh), 0);
-      return {
-        userId: u.id,
-        username: u.username,
-        companyName: u.company.companyName,
-        color: PLAYER_COLORS[idx % PLAYER_COLORS.length],
-        balance: Math.round(u.company.balance),
-        netWorth: Math.round(u.company.balance + shipsValue),
-        shipCount: u.company.ships.length,
-        totalContainersDelivered: u.company.totalContainersDelivered,
-        ships: u.company.ships.map((s) => {
-          if (s.voyage) {
-            const pos = interpolateShipPosition(s.voyage.waypoints, s.voyage.progress);
-            return {
-              id: s.id,
-              name: s.name,
-              classId: s.classId,
-              currentPortId: null,
-              lon: pos.lon,
-              lat: pos.lat,
-              headingDeg: pos.headingDeg,
-              inVoyage: true,
-              destinationPortId: s.voyage.destinationPortId,
-              progress: s.voyage.progress,
-            };
-          }
-          const p = s.currentPortId
-            ? getLocationById(
-                s.currentPortId,
-                u.company.customPorts,
-                u.company.customRigs,
-                u.company.customFuelStations
-              )
-            : undefined;
-          return {
-            id: s.id,
-            name: s.name,
-            classId: s.classId,
-            currentPortId: s.currentPortId,
-            lon: p ? p.lon : 0,
-            lat: p ? p.lat : 20,
-            headingDeg: 0,
-            inVoyage: false,
-            destinationPortId: null,
-            progress: 0,
-          };
-        }),
-      };
-    });
+    .map((u, idx) => buildPublicMemberSummary(u, PLAYER_COLORS[idx % PLAYER_COLORS.length]));
 
   return {
     code: party.code,
@@ -1385,6 +1679,7 @@ export function localAuthRequest(
     const company = createInitialCompanyState(
       payload.companyName?.trim() || `${cleanUser} Rederij`
     );
+    syncCompanyContracts(company, Date.now());
     store.users[userId] = {
       id: userId,
       username: cleanUser,
@@ -1547,10 +1842,12 @@ export function tickLocalSimulation(userId: string) {
     if (wx.lat > 72 || wx.lat < -55) wx.driftLatPerHour *= -1;
   }
 
+  const useCloudParty = isSyncing(user.id);
   saveStore(store);
   return {
     company: user.company,
-    party: party ? serializeLocalParty(store, party) : null,
+    party: !useCloudParty && party ? serializeLocalParty(store, party) : null,
+    useCloudParty,
     weatherCells: store.weatherCells,
     portMarkets: buildPortMarkets(store.weatherCells),
   };
@@ -1575,12 +1872,13 @@ export function localGameAction(
   const fail = (status: number, error: string) => ({ ok: false, status, data: { error } });
   const ok = (extra: Record<string, any> = {}) => {
     saveStore(store);
+    const useCloudParty = isSyncing(user.id);
     return {
       ok: true,
       status: 200,
       data: {
         company,
-        party: party ? serializeLocalParty(store, party) : null,
+        ...(useCloudParty ? {} : { party: party ? serializeLocalParty(store, party) : null }),
         ...extra,
       },
     };
@@ -2140,13 +2438,21 @@ export function localGameAction(
     if (ship.voyage || ship.refuelDivert || ship.activity !== 'idle') {
       return fail(400, 'Schip moet stil liggen in een haven voordat u het verkoopt.');
     }
-    if (getShipUsedCargo(ship) > 0) {
-      return fail(400, 'Verkoop eerst alle containers aan boord voordat u dit schip verkoopt.');
+    if (getShipMarketCargo(ship) > 0) {
+      return fail(400, 'Verkoop eerst alle gekochte marktcontainers aan boord voordat u dit schip verkoopt.');
     }
+    const releasedContracts = releaseContractsForShip(company, ship.id);
     const sellValue = getShipSellValue(ship);
     company.ships.splice(idx, 1);
     company.balance += sellValue;
     appendLog(company, 'purchase', `${ship.name} verkocht voor €${sellValue.toLocaleString('nl-NL')}.`);
+    for (const rc of releasedContracts) {
+      appendLog(
+        company,
+        'event',
+        `Contract teruggezet naar 'Ophalen': ${rc.containers}× ${rc.goodName} staat weer klaar in ${rc.originPortName} omdat ${ship.name} is verkocht.`
+      );
+    }
     return ok();
   }
 
@@ -2322,9 +2628,10 @@ export function localGameAction(
     }
 
     company.balance = Math.max(0, Number((company.balance - totalCost).toFixed(2)));
-    const currentHold = sanitizeCargoHold(ship.cargoHold, getShipMaxContainers(ship));
+    const maxForMarket = Math.max(0, getShipMaxContainers(ship) - getShipContractCargoUsed(ship));
+    const currentHold = sanitizeCargoHold(ship.cargoHold, maxForMarket);
     currentHold[good.id] = Math.max(0, (currentHold[good.id] || 0) + qty);
-    ship.cargoHold = sanitizeCargoHold(currentHold, getShipMaxContainers(ship));
+    ship.cargoHold = sanitizeCargoHold(currentHold, maxForMarket);
     appendLog(
       company,
       'purchase',
@@ -2345,7 +2652,8 @@ export function localGameAction(
     const good = TRADE_GOODS.find((g) => g.id === body.goodId);
     if (!good) return fail(400, 'Ongeldig goed gekozen.');
 
-    const currentHold = sanitizeCargoHold(ship.cargoHold, getShipMaxContainers(ship));
+    const maxForMarket = Math.max(0, getShipMaxContainers(ship) - getShipContractCargoUsed(ship));
+    const currentHold = sanitizeCargoHold(ship.cargoHold, maxForMarket);
     const owned = Math.max(0, currentHold[good.id] || 0);
     if (owned <= 0) return fail(400, `Geen ${good.name} aan boord om te verkopen.`);
 
@@ -2368,7 +2676,7 @@ export function localGameAction(
     const remaining = Math.max(0, owned - qty);
     if (remaining === 0) delete currentHold[good.id];
     else currentHold[good.id] = remaining;
-    ship.cargoHold = sanitizeCargoHold(currentHold, getShipMaxContainers(ship));
+    ship.cargoHold = sanitizeCargoHold(currentHold, maxForMarket);
 
     company.balance = Math.max(0, Number((company.balance + revenue).toFixed(2)));
     company.totalEarnings += revenue;
@@ -2378,6 +2686,606 @@ export function localGameAction(
       company,
       'voyage',
       `${ship.name} verkocht ${qty}× ${good.name} in ${port.name} voor €${revenue.toLocaleString('nl-NL')} (€${quote.sellPrice.toLocaleString('nl-NL')}/st).`
+    );
+    return ok({ ship });
+  }
+
+  if (url === '/api/game/contract/pickup') {
+    const contractId = typeof body.contractId === 'string' ? body.contractId : '';
+    const shipId = typeof body.shipId === 'string' ? body.shipId : '';
+    if (!Array.isArray(company.contracts)) company.contracts = [];
+    const contract = company.contracts.find((c) => c.id === contractId);
+    if (!contract) return fail(404, 'Contract niet gevonden.');
+    if (contract.status !== 'open') {
+      return fail(400, 'Dit contract is al opgehaald.');
+    }
+    const ship = company.ships.find((s) => s.id === shipId);
+    if (!ship) return fail(404, 'Schip niet gevonden.');
+    if (ship.voyage || ship.refuelDivert || ship.activity !== 'idle') {
+      return fail(400, 'Schip moet stil aangemeerd liggen om contractlading op te halen.');
+    }
+    if (ship.currentPortId !== contract.originPortId) {
+      return fail(400, `Vaar eerst met ${ship.name} naar ${contract.originPortName} om op te halen.`);
+    }
+    const freeSpace = getShipFreeCargo(ship);
+    if (freeSpace < contract.containers) {
+      return fail(
+        400,
+        `Niet genoeg vrije ruimte op ${ship.name}: ${contract.containers} TEU nodig, ${freeSpace} TEU vrij.`
+      );
+    }
+
+    if (!ship.contractCargo || typeof ship.contractCargo !== 'object') {
+      ship.contractCargo = {};
+    }
+    ship.contractCargo[contract.id] = contract.containers;
+    contract.status = 'picked_up';
+    contract.assignedShipId = ship.id;
+    contract.pickedUpAtMs = Date.now();
+    appendLog(
+      company,
+      'voyage',
+      `Contract opgehaald: ${contract.containers}× ${contract.goodName} geladen op ${ship.name} in ${contract.originPortName} (gratis). Lever af in ${contract.destPortName} voor €${contract.rewardEur.toLocaleString('nl-NL')}.`
+    );
+    return ok({ contract, ship });
+  }
+
+  if (url === '/api/game/contract/deliver') {
+    const contractId = typeof body.contractId === 'string' ? body.contractId : '';
+    if (!Array.isArray(company.contracts)) company.contracts = [];
+    const idx = company.contracts.findIndex((c) => c.id === contractId);
+    if (idx === -1) return fail(404, 'Contract niet gevonden of al afgeleverd.');
+    const contract = company.contracts[idx];
+    if (contract.status !== 'picked_up') {
+      return fail(400, `Haal dit contract eerst op in ${contract.originPortName}.`);
+    }
+    const targetShipId =
+      typeof body.shipId === 'string' && body.shipId ? body.shipId : contract.assignedShipId;
+    const ship = company.ships.find((s) => s.id === targetShipId && s.id === contract.assignedShipId);
+    if (!ship) {
+      contract.status = 'open';
+      contract.assignedShipId = null;
+      contract.pickedUpAtMs = null;
+      return fail(400, 'Het schip met deze contractlading is niet meer beschikbaar. Contract staat weer open.');
+    }
+    if (ship.voyage || ship.refuelDivert || ship.activity !== 'idle') {
+      return fail(400, `${ship.name} moet stil aangemeerd liggen in ${contract.destPortName} om af te leveren.`);
+    }
+    if (ship.currentPortId !== contract.destPortId) {
+      return fail(400, `Vaar eerst met ${ship.name} naar ${contract.destPortName} om af te leveren.`);
+    }
+    const carriedQty = ship.contractCargo?.[contract.id] ?? 0;
+    if (carriedQty < contract.containers) {
+      contract.status = 'open';
+      contract.assignedShipId = null;
+      contract.pickedUpAtMs = null;
+      if (ship.contractCargo) delete ship.contractCargo[contract.id];
+      return fail(400, 'Contractlading niet gevonden op dit schip. Contract staat weer open.');
+    }
+
+    // Verwijder het contract eerst zodat dubbele uitbetaling onmogelijk is
+    company.contracts.splice(idx, 1);
+    if (ship.contractCargo) delete ship.contractCargo[contract.id];
+
+    const reward = Math.max(0, Math.round(contract.rewardEur));
+    company.balance = Math.max(0, Number((company.balance + reward).toFixed(2)));
+    company.totalEarnings += reward;
+    company.totalContainersDelivered += contract.containers;
+    company.reputation += 4;
+    ship.totalVoyages += 1;
+    ship.totalProfit += reward;
+
+    // Was de timer gepauzeerd bij 3 contracten? Start nu een nieuwe periode van 3 uur!
+    if (company.contracts.length < MAX_ACTIVE_CONTRACTS && company.nextContractAtMs == null) {
+      company.nextContractAtMs = Date.now() + CONTRACT_INTERVAL_MS;
+    }
+
+    appendLog(
+      company,
+      'voyage',
+      `Contract afgeleverd in ${contract.destPortName}! ${contract.containers}× ${contract.goodName} (+€${reward.toLocaleString('nl-NL')}).`
+    );
+    return ok({ deliveredContractId: contractId, rewardEur: reward, ship });
+  }
+
+  if (url === '/api/game/contract/reject') {
+    const contractId = typeof body.contractId === 'string' ? body.contractId : '';
+    if (!Array.isArray(company.contracts)) company.contracts = [];
+    const idx = company.contracts.findIndex((c) => c.id === contractId);
+    if (idx === -1) return fail(404, 'Contract niet gevonden.');
+    const contract = company.contracts[idx];
+    if (contract.status !== 'open') {
+      return fail(400, 'Een contract dat al aan boord ligt kunt u niet afwijzen.');
+    }
+
+    company.contracts.splice(idx, 1);
+
+    // Was de timer gepauzeerd bij 3 contracten? Start nu een nieuwe periode van 3 uur.
+    // Liep de timer al (<3 contracten)? Laat die gewoon doorlopen zodat de speler moet wachten.
+    if (company.contracts.length < MAX_ACTIVE_CONTRACTS && company.nextContractAtMs == null) {
+      company.nextContractAtMs = Date.now() + CONTRACT_INTERVAL_MS;
+    }
+
+    appendLog(
+      company,
+      'voyage',
+      `Contract afgewezen: ${contract.containers}× ${contract.goodName} (${contract.originPortName} → ${contract.destPortName}). Wacht tot het volgende contract vrijkomt.`
+    );
+    return ok({ rejectedContractId: contractId, nextContractAtMs: company.nextContractAtMs });
+  }
+
+  if (url === '/api/game/voyage/reroute') {
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship || !ship.voyage) {
+      return fail(400, 'Dit schip is momenteel niet onderweg.');
+    }
+    if (ship.refuelDivert) {
+      return fail(400, 'Dit schip wijkt al uit om noodbrandstof te tanken.');
+    }
+    const hasPirateAlert = company.activeEvents.some(
+      (e) => e.shipId === ship.id && e.type === 'pirate_attack'
+    );
+    if (hasPirateAlert) {
+      return fail(400, 'Los eerst de piratenaanval op voordat u de koers wijzigt!');
+    }
+    const destinationPortId =
+      typeof body.destinationPortId === 'string' ? body.destinationPortId : '';
+    const mode: 'new_destination' | 'stopover' =
+      body.mode === 'stopover' ? 'stopover' : 'new_destination';
+    const destLoc = getLocationById(
+      destinationPortId,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    );
+    if (!destLoc) return fail(400, 'Ongeldige bestemming gekozen.');
+    if (destinationPortId === ship.voyage.destinationPortId) {
+      return fail(400, `Uw schip vaart al richting ${destLoc.name}.`);
+    }
+    const destBuilt = company.ports[destinationPortId];
+    if (destBuilt && !canPortHandleShip(destBuilt, ship.classId)) {
+      return fail(400, `Uw eigen haven in ${destLoc.name} is te ondiep voor ${ship.name}.`);
+    }
+
+    const pos = interpolateShipPosition(ship.voyage.waypoints, ship.voyage.progress);
+    const plan = computeReroutePlan(
+      pos.lon,
+      pos.lat,
+      destinationPortId,
+      ship,
+      store.weatherCells,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    );
+    if (!plan.withinShipRange) {
+      return fail(
+        400,
+        `${destLoc.name} ligt te ver weg vanaf deze positie (${plan.durationHours}u, max ${plan.maxShipHours}u voor dit schip).`
+      );
+    }
+
+    const currentVoyage = ship.voyage;
+    const holdUsed = getShipUsedCargo(ship);
+
+    if (mode === 'stopover') {
+      const savedDest =
+        currentVoyage.savedDestination ?? {
+          destinationPortId: currentVoyage.destinationPortId,
+          cargo: currentVoyage.cargo,
+          totalContainers: currentVoyage.totalContainers,
+          expectedPayout: currentVoyage.expectedPayout,
+          cargoMode: currentVoyage.cargoMode,
+          purchaseCostPaid: currentVoyage.purchaseCostPaid,
+          loadingFeePaid: currentVoyage.loadingFeePaid,
+          afterUnloadAction: currentVoyage.afterUnloadAction,
+        };
+      if (destinationPortId === savedDest.destinationPortId) {
+        return fail(400, 'De tussenstop moet een andere locatie zijn dan uw eindbestemming.');
+      }
+      const finalName =
+        getLocationById(
+          savedDest.destinationPortId,
+          company.customPorts,
+          company.customRigs,
+          company.customFuelStations
+        )?.name || 'eindbestemming';
+
+      ship.voyage = {
+        id: `voy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        originPortId: currentVoyage.originPortId,
+        destinationPortId,
+        waypoints: plan.waypoints,
+        distanceNm: plan.distanceNm,
+        durationHours: plan.durationHours,
+        startedAtMs: Date.now(),
+        progress: 0,
+        fuelConsumedLiters: 0,
+        estimatedFuelLiters: plan.fuelLiters,
+        cargo: [],
+        totalContainers: 0,
+        expectedPayout: 0,
+        weatherImpact: plan.weather,
+        cargoMode: 'empty_reposition',
+        afterUnloadAction: 'ligplaats',
+        isStopoverLeg: true,
+        savedDestination: savedDest,
+        eventChecked: false,
+        eventTriggered: false,
+      };
+      ship.pausedVoyage = null;
+      appendLog(
+        company,
+        'voyage',
+        `Tussenstop ingesteld: ${ship.name} wijkt uit naar ${destLoc.name} (${plan.durationHours}u). Oorspronkelijke eindbestemming ${finalName} blijft bewaard!`
+      );
+      return ok({ ship });
+    }
+
+    // Nieuwe eindbestemming: eigen ruim & contractlading blijven altijd aan boord!
+    const hadDealCargo =
+      currentVoyage.totalContainers > 0 || Boolean(currentVoyage.savedDestination?.totalContainers);
+    ship.voyage = {
+      id: `voy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      originPortId: currentVoyage.originPortId,
+      destinationPortId,
+      waypoints: plan.waypoints,
+      distanceNm: plan.distanceNm,
+      durationHours: plan.durationHours,
+      startedAtMs: Date.now(),
+      progress: 0,
+      fuelConsumedLiters: 0,
+      estimatedFuelLiters: plan.fuelLiters,
+      cargo: [],
+      totalContainers: 0,
+      expectedPayout: 0,
+      weatherImpact: plan.weather,
+      cargoMode: holdUsed > 0 ? 'hold_transport' : 'empty_reposition',
+      afterUnloadAction: currentVoyage.afterUnloadAction ?? 'ligplaats',
+      isStopoverLeg: false,
+      savedDestination: null,
+      eventChecked: false,
+      eventTriggered: false,
+    };
+    ship.pausedVoyage = null;
+    if (Array.isArray(ship.routeSchedule) && ship.routeSchedule[0] === destinationPortId) {
+      ship.routeSchedule.shift();
+    }
+    appendLog(
+      company,
+      'voyage',
+      `Koers gewijzigd: ${ship.name} vaart nu direct naar ${destLoc.name} (${plan.durationHours}u)${
+        hadDealCargo ? ' — openstaande deal-lading van de oude bestemming is geannuleerd.' : '.'
+      }`
+    );
+    return ok({ ship });
+  }
+
+  if (url === '/api/game/voyage/resume') {
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship || !ship.currentPortId || ship.voyage || ship.refuelDivert || ship.activity !== 'idle') {
+      return fail(400, 'Schip moet stil liggen in de tussenstop om de reis te hervatten.');
+    }
+    const paused = ship.pausedVoyage;
+    if (!paused) return fail(400, 'Er is geen gepauzeerde eindbestemming om te hervatten.');
+    const destLoc = getLocationById(
+      paused.destinationPortId,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    );
+    if (!destLoc) {
+      ship.pausedVoyage = null;
+      return fail(400, 'De oorspronkelijke eindbestemming bestaat niet meer.');
+    }
+    if (paused.destinationPortId === ship.currentPortId) {
+      ship.pausedVoyage = null;
+      return ok({ ship });
+    }
+    const destBuilt = company.ports[paused.destinationPortId];
+    if (destBuilt && !canPortHandleShip(destBuilt, ship.classId)) {
+      return fail(400, `Uw eigen haven in ${destLoc.name} is te ondiep voor ${ship.name}.`);
+    }
+    const plan = computeVoyagePlan(
+      ship.currentPortId,
+      paused.destinationPortId,
+      ship,
+      store.weatherCells,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    );
+    if (!plan.withinShipRange) {
+      return fail(
+        400,
+        `${destLoc.name} ligt te ver weg vanaf deze tussenstop (${plan.durationHours}u, max ${plan.maxShipHours}u).`
+      );
+    }
+    if (ship.fuelLiters < plan.fuelLiters) {
+      return fail(
+        400,
+        `Niet genoeg brandstof om verder te varen! Nodig: ${Math.ceil(plan.fuelLiters).toLocaleString('nl-NL')} L, in tank: ${Math.floor(ship.fuelLiters).toLocaleString('nl-NL')} L. Tank eerst bij.`
+      );
+    }
+
+    const originName =
+      getLocationById(
+        ship.currentPortId,
+        company.customPorts,
+        company.customRigs,
+        company.customFuelStations
+      )?.name || 'tussenstop';
+
+    ship.voyage = {
+      id: `voy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      originPortId: ship.currentPortId,
+      destinationPortId: paused.destinationPortId,
+      waypoints: plan.waypoints,
+      distanceNm: plan.distanceNm,
+      durationHours: plan.durationHours,
+      startedAtMs: Date.now(),
+      progress: 0,
+      fuelConsumedLiters: 0,
+      estimatedFuelLiters: plan.fuelLiters,
+      cargo: paused.cargo || [],
+      totalContainers: paused.totalContainers || 0,
+      expectedPayout: paused.expectedPayout || 0,
+      weatherImpact: plan.weather,
+      cargoMode: paused.cargoMode || (getShipUsedCargo(ship) > 0 ? 'hold_transport' : 'empty_reposition'),
+      purchaseCostPaid: paused.purchaseCostPaid || 0,
+      loadingFeePaid: paused.loadingFeePaid || 0,
+      afterUnloadAction: paused.afterUnloadAction ?? 'ligplaats',
+      isStopoverLeg: false,
+      savedDestination: null,
+      eventChecked: false,
+      eventTriggered: false,
+    };
+    ship.pausedVoyage = null;
+    ship.currentPortId = null;
+    ship.assignedStationId = null;
+    ship.inLigplaats = false;
+    ship.activity = 'idle';
+    ship.activityProgress = 0;
+    ship.activityDurationHours = 0;
+    appendLog(
+      company,
+      'voyage',
+      `Reis hervat: ${ship.name} vertrekt uit tussenstop ${originName} richting ${destLoc.name} (${plan.durationHours}u).`
+    );
+    return ok({ ship });
+  }
+
+  if (url === '/api/game/voyage/cancel-paused') {
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship) return fail(404, 'Schip niet gevonden.');
+    if (!ship.pausedVoyage) return ok({ ship });
+    const oldName =
+      getLocationById(
+        ship.pausedVoyage.destinationPortId,
+        company.customPorts,
+        company.customRigs,
+        company.customFuelStations
+      )?.name || 'oude eindbestemming';
+    ship.pausedVoyage = null;
+    appendLog(
+      company,
+      'voyage',
+      `${ship.name}: bewaarde eindbestemming (${oldName}) geannuleerd.`
+    );
+    return ok({ ship });
+  }
+
+  if (url === '/api/game/voyage/schedule/add') {
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship) return fail(404, 'Schip niet gevonden.');
+    const destinationPortId =
+      typeof body.destinationPortId === 'string' ? body.destinationPortId : '';
+    const destLoc = getLocationById(
+      destinationPortId,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    );
+    if (!destLoc) return fail(400, 'Ongeldige bestemming gekozen.');
+    const destBuilt = company.ports[destinationPortId];
+    if (destBuilt && !canPortHandleShip(destBuilt, ship.classId)) {
+      return fail(400, `Uw eigen haven in ${destLoc.name} is te ondiep voor ${ship.name}.`);
+    }
+    const schedule = Array.isArray(ship.routeSchedule) ? [...ship.routeSchedule] : [];
+    if (schedule.length >= MAX_ROUTE_SCHEDULE_STOPS) {
+      return fail(
+        400,
+        `Uw vaarschema zit vol (maximaal ${MAX_ROUTE_SCHEDULE_STOPS} bestemmingen tegelijk).`
+      );
+    }
+    const lastStop =
+      schedule.length > 0
+        ? schedule[schedule.length - 1]
+        : ship.voyage?.destinationPortId ?? ship.currentPortId;
+    if (lastStop === destinationPortId) {
+      return fail(400, `${destLoc.name} staat al direct hiervoor als bestemming.`);
+    }
+    if (company.balance < ROUTE_SCHEDULE_STOP_FEE_EUR) {
+      return fail(
+        400,
+        `Onvoldoende saldo! Een extra bestemming toevoegen aan het vaarschema kost €${ROUTE_SCHEDULE_STOP_FEE_EUR.toLocaleString('nl-NL')}.`
+      );
+    }
+    company.balance = Math.max(0, Number((company.balance - ROUTE_SCHEDULE_STOP_FEE_EUR).toFixed(2)));
+    schedule.push(destinationPortId);
+    ship.routeSchedule = schedule;
+    appendLog(
+      company,
+      'voyage',
+      `Vaarschema: ${destLoc.name} toegevoegd aan ${ship.name} (stop #${schedule.length} · -€${ROUTE_SCHEDULE_STOP_FEE_EUR.toLocaleString('nl-NL')}).`
+    );
+    return ok({ ship });
+  }
+
+  if (url === '/api/game/voyage/schedule/remove') {
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship) return fail(404, 'Schip niet gevonden.');
+    const idx = Number(body.index);
+    const schedule = Array.isArray(ship.routeSchedule) ? [...ship.routeSchedule] : [];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= schedule.length) {
+      return fail(400, 'Ongeldige stop om te verwijderen.');
+    }
+    const [removedId] = schedule.splice(idx, 1);
+    ship.routeSchedule = schedule;
+    const removedName =
+      getLocationById(
+        removedId,
+        company.customPorts,
+        company.customRigs,
+        company.customFuelStations
+      )?.name || 'bestemming';
+    appendLog(company, 'voyage', `Vaarschema: ${removedName} verwijderd bij ${ship.name}.`);
+    return ok({ ship });
+  }
+
+  if (url === '/api/game/voyage/schedule/move') {
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship) return fail(404, 'Schip niet gevonden.');
+    const idx = Number(body.index);
+    const direction = body.direction === 'up' ? -1 : 1;
+    const schedule = Array.isArray(ship.routeSchedule) ? [...ship.routeSchedule] : [];
+    const targetIdx = idx + direction;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= schedule.length || targetIdx < 0 || targetIdx >= schedule.length) {
+      return ok({ ship });
+    }
+    [schedule[idx], schedule[targetIdx]] = [schedule[targetIdx], schedule[idx]];
+    ship.routeSchedule = schedule;
+    return ok({ ship });
+  }
+
+  if (url === '/api/game/voyage/schedule/clear') {
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship) return fail(404, 'Schip niet gevonden.');
+    ship.routeSchedule = [];
+    appendLog(company, 'voyage', `Vaarschema van ${ship.name} is leeggemaakt.`);
+    return ok({ ship });
+  }
+
+  if (url === '/api/game/voyage/schedule/toggle-auto') {
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship) return fail(404, 'Schip niet gevonden.');
+    ship.autoFollowSchedule = Boolean(body.autoFollow);
+    appendLog(
+      company,
+      'voyage',
+      ship.autoFollowSchedule
+        ? `Vaarschema: ${ship.name} vaart voortaan automatisch door naar de volgende stop.`
+        : `Vaarschema: ${ship.name} wacht voortaan in elke haven op uw vertreksignaal.`
+    );
+    return ok({ ship });
+  }
+
+  if (url === '/api/game/voyage/schedule/next') {
+    const ship = company.ships.find((s) => s.id === body.shipId);
+    if (!ship || !ship.currentPortId || ship.voyage || ship.refuelDivert || ship.activity !== 'idle') {
+      return fail(400, 'Schip moet stil liggen in een haven om naar de volgende stop te vertrekken.');
+    }
+    const schedule = Array.isArray(ship.routeSchedule) ? [...ship.routeSchedule] : [];
+    while (schedule.length > 0) {
+      const head = schedule[0];
+      const headLoc = getLocationById(
+        head,
+        company.customPorts,
+        company.customRigs,
+        company.customFuelStations
+      );
+      if (!headLoc || head === ship.currentPortId) {
+        schedule.shift();
+      } else {
+        break;
+      }
+    }
+    ship.routeSchedule = schedule;
+    if (schedule.length === 0) {
+      return fail(400, 'Er staan geen verdere bestemmingen in het vaarschema.');
+    }
+    const nextId = schedule[0];
+    const destLoc = getLocationById(
+      nextId,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    );
+    if (!destLoc) return fail(400, 'Ongeldige volgende bestemming.');
+    const destBuilt = company.ports[nextId];
+    if (destBuilt && !canPortHandleShip(destBuilt, ship.classId)) {
+      return fail(400, `Uw eigen haven in ${destLoc.name} is te ondiep voor ${ship.name}.`);
+    }
+    const plan = computeVoyagePlan(
+      ship.currentPortId,
+      nextId,
+      ship,
+      store.weatherCells,
+      company.customPorts,
+      company.customRigs,
+      company.customFuelStations
+    );
+    if (!plan.withinShipRange) {
+      return fail(
+        400,
+        `${destLoc.name} ligt te ver weg (${plan.durationHours}u, max ${plan.maxShipHours}u voor dit schip).`
+      );
+    }
+    if (ship.fuelLiters < plan.fuelLiters) {
+      return fail(
+        400,
+        `Niet genoeg brandstof voor ${destLoc.name}! Nodig: ${Math.ceil(plan.fuelLiters).toLocaleString('nl-NL')} L, in tank: ${Math.floor(ship.fuelLiters).toLocaleString('nl-NL')} L.`
+      );
+    }
+    const originPortId = ship.currentPortId;
+    const originName =
+      getLocationById(
+        originPortId,
+        company.customPorts,
+        company.customRigs,
+        company.customFuelStations
+      )?.name || 'haven';
+    const holdUsed = getShipUsedCargo(ship);
+    schedule.shift();
+    ship.routeSchedule = schedule;
+    ship.pausedVoyage = null;
+    const prevBuilt = company.ports[originPortId];
+    const heldStationId = isShipParkedInStation(ship) && prevBuilt ? ship.assignedStationId : null;
+    ship.voyage = {
+      id: `voy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      originPortId,
+      destinationPortId: nextId,
+      waypoints: plan.waypoints,
+      distanceNm: plan.distanceNm,
+      durationHours: plan.durationHours,
+      startedAtMs: Date.now(),
+      progress: 0,
+      fuelConsumedLiters: 0,
+      estimatedFuelLiters: plan.fuelLiters,
+      cargo: [],
+      totalContainers: 0,
+      expectedPayout: 0,
+      weatherImpact: plan.weather,
+      cargoMode: holdUsed > 0 ? 'hold_transport' : 'empty_reposition',
+      afterUnloadAction: 'ligplaats',
+      isStopoverLeg: false,
+      savedDestination: null,
+      eventChecked: false,
+      eventTriggered: false,
+    };
+    ship.currentPortId = null;
+    ship.assignedStationId = null;
+    ship.inLigplaats = false;
+    ship.activity = 'idle';
+    ship.activityProgress = 0;
+    ship.activityDurationHours = 0;
+    if (heldStationId) {
+      tryAllocateQueuedShipsAtPort(company, originPortId);
+    }
+    appendLog(
+      company,
+      'voyage',
+      `Vaarschema: ${ship.name} vertrekt van ${originName} naar ${destLoc.name} (${plan.durationHours}u, nog ${schedule.length} stops in lijst).`
     );
     return ok({ ship });
   }
@@ -2652,6 +3560,10 @@ export function localGameAction(
 
     const prevPortId = ship.currentPortId;
     const heldStationId = isShipParkedInStation(ship) && originBuilt ? ship.assignedStationId : null;
+    ship.pausedVoyage = null;
+    if (Array.isArray(ship.routeSchedule) && ship.routeSchedule[0] === destinationPortId) {
+      ship.routeSchedule.shift();
+    }
 
     if (totalContainers === 0) {
       ship.voyage = pending;
@@ -2700,7 +3612,9 @@ export function localGameAction(
       appendLog(
         company,
         'voyage',
-        `${ship.name} bereidt vertrek voor (${totalContainers} containers naar ${destLoc.name}).`
+        holdUsed > 0
+          ? `${ship.name} laadt ${totalContainers} deal-containers (+ ${holdUsed} eigen al aan boord = ${totalContainers + holdUsed} TEU) naar ${destLoc.name}.`
+          : `${ship.name} bereidt vertrek voor (${totalContainers} containers naar ${destLoc.name}).`
       );
     }
     return ok({ ship });
@@ -2828,26 +3742,188 @@ export function localGameAction(
   return fail(404, 'Actie niet ondersteund.');
 }
 
-export function importCloudUser(uid: string, username: string, password: string, companyName: string, saved: string | null) {
+export function importCloudUser(
+  uid: string,
+  username: string,
+  password: string,
+  companyName: string,
+  saved: string | null
+) {
   const store = loadStore();
   const name = username.toLowerCase();
   const old = Object.values(store.users).find(
     (u) => u.id.startsWith('local-') && u.usernameLower === name && u.password === password
   );
-  const company: CompanyState = saved
-    ? JSON.parse(saved)
-    : old?.company ?? createInitialCompanyState(companyName || `${username} Rederij`);
+
+  let company: CompanyState;
+  let singleplayerBackup: CompanyState | null = null;
+  let activePartyCode: string | null = null;
+  let activePartyMode: PartyMode | null = null;
+  let activePartyJoinedAtMs: number | undefined;
+
+  if (saved) {
+    const parsed = JSON.parse(saved);
+    if (parsed && typeof parsed === 'object' && parsed.__vrachtlineSave === 2 && parsed.company) {
+      company = parsed.company as CompanyState;
+      singleplayerBackup = (parsed.singleplayerBackup as CompanyState | null) ?? null;
+      activePartyCode =
+        typeof parsed.activePartyCode === 'string' && parsed.activePartyCode.trim()
+          ? parsed.activePartyCode.trim().toUpperCase()
+          : null;
+      activePartyMode =
+        parsed.activePartyMode === 'fresh_start' || parsed.activePartyMode === 'keep_fleet'
+          ? parsed.activePartyMode
+          : null;
+      activePartyJoinedAtMs =
+        typeof parsed.activePartyJoinedAtMs === 'number'
+          ? parsed.activePartyJoinedAtMs
+          : undefined;
+    } else {
+      company = parsed as CompanyState;
+    }
+  } else {
+    company = old?.company ?? createInitialCompanyState(companyName || `${username} Rederij`);
+  }
+
   advanceCompany(company, Date.now());
-  store.users[uid] = { id: uid, username, usernameLower: name, password: '', company };
+  store.users[uid] = {
+    id: uid,
+    username,
+    usernameLower: name,
+    password: '',
+    company,
+    singleplayerBackup,
+    activePartyMode,
+    activePartyJoinedAtMs,
+  };
+  if (activePartyCode) {
+    store.userPartyMap[uid] = activePartyCode;
+  } else {
+    delete store.userPartyMap[uid];
+  }
   store.activeUserId = uid;
+  setActiveCloudPartyContext(activePartyCode, username);
   saveStore(store);
+
   return {
     token: `local-token-${uid}`,
     user: { id: uid, username },
     company,
     party: null,
+    activePartyCode,
     weatherCells: store.weatherCells,
     portMarkets: buildPortMarkets(store.weatherCells),
     isLocalMode: true,
   };
 }
+
+export function enterCloudPartyLocal(
+  userId: string,
+  code: string,
+  mode: PartyMode,
+  joinedAtMs: number = Date.now()
+): CompanyState | null {
+  const store = loadStore();
+  const user = store.users[userId];
+  if (!user) return null;
+
+  const cleanCode = code.trim().toUpperCase();
+  const currentCode = store.userPartyMap[userId];
+
+  if (currentCode === cleanCode) {
+    setActiveCloudPartyContext(cleanCode, user.username);
+    return user.company;
+  }
+
+  if (currentCode === '__CREATING__' && cleanCode !== '__CREATING__') {
+    store.userPartyMap[userId] = cleanCode;
+    user.activePartyMode = mode;
+    user.activePartyJoinedAtMs = joinedAtMs;
+    if (user.company.logs?.length) {
+      for (const entry of user.company.logs) {
+        if (entry.message.includes('__CREATING__')) {
+          entry.message = entry.message.replace(/__CREATING__/g, cleanCode);
+        }
+      }
+    }
+    setActiveCloudPartyContext(cleanCode, user.username);
+    saveStore(store);
+    return user.company;
+  }
+
+  if (mode === 'fresh_start') {
+    if (!user.singleplayerBackup) {
+      user.singleplayerBackup = JSON.parse(JSON.stringify(user.company));
+    }
+    const fresh = createInitialCompanyState(user.company.companyName);
+    fresh.lastTickMs = Date.now();
+    appendLog(
+      fresh,
+      'voyage',
+      `Nieuwe party ${cleanCode} gestart (Iedereen begint bij nul). Uw originele singleplayer-rederij is veilig bewaard!`
+    );
+    user.company = fresh;
+  } else {
+    user.singleplayerBackup = null;
+    appendLog(
+      user.company,
+      'voyage',
+      `U bent aangesloten bij party ${cleanCode} met uw eigen vloot en saldo.`
+    );
+  }
+
+  store.userPartyMap[userId] = cleanCode;
+  user.activePartyMode = mode;
+  user.activePartyJoinedAtMs = joinedAtMs;
+  setActiveCloudPartyContext(cleanCode, user.username);
+  saveStore(store);
+  return user.company;
+}
+
+export function leaveCloudPartyLocal(userId: string): CompanyState | null {
+  const store = loadStore();
+  const user = store.users[userId];
+  if (!user) return null;
+
+  if (user.singleplayerBackup) {
+    const restored = JSON.parse(JSON.stringify(user.singleplayerBackup)) as CompanyState;
+    advanceCompany(restored, Date.now());
+    appendLog(
+      restored,
+      'voyage',
+      'Party verlaten — uw originele singleplayer-rederij is volledig hersteld!'
+    );
+    user.company = restored;
+    user.singleplayerBackup = null;
+  } else {
+    appendLog(user.company, 'voyage', 'Party verlaten — u speelt verder in singleplayer.');
+  }
+
+  delete store.userPartyMap[userId];
+  user.activePartyMode = null;
+  user.activePartyJoinedAtMs = undefined;
+  setActiveCloudPartyContext(null, user.username);
+  saveStore(store);
+  return user.company;
+}
+
+export function getLocalUserPartyCode(userId: string): string | null {
+  const store = loadStore();
+  return store.userPartyMap[userId] ?? null;
+}
+
+export function getLocalUserJoinedAt(userId: string): number {
+  const store = loadStore();
+  return store.users[userId]?.activePartyJoinedAtMs ?? Date.now();
+}
+
+export function getLocalUserMemberSummary(
+  userId: string,
+  color: string = PLAYER_COLORS[0]
+): PartyMemberSummary | null {
+  const store = loadStore();
+  const user = store.users[userId];
+  if (!user) return null;
+  return buildPublicMemberSummary(user, color);
+}
+

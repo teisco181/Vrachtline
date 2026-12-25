@@ -6,25 +6,46 @@ import {
   PartyMode,
   PartySummary,
 } from '../shared/maritime';
-import { localGameAction } from '../lib/localBackend';
+import {
+  enterCloudPartyLocal,
+  getLocalUserMemberSummary,
+  leaveCloudPartyLocal,
+  localGameAction,
+} from '../lib/localBackend';
+import {
+  createCloudParty,
+  isSyncing,
+  joinCloudParty,
+  leaveCloudParty,
+  listCloudParties,
+  sendCloudPartyChat,
+  updateCloudPartySettings,
+} from '../lib/cloud';
 
 interface PartyModalProps {
   token: string;
   currentUserId: string;
+  currentUsername: string;
   party: PartyFullState | null;
   isLocalMode?: boolean;
   onClose: () => void;
-  onPartyUpdated: (data: { company: any; party: PartyFullState | null }) => void;
+  onPartyUpdated: (data: {
+    company: any;
+    party: PartyFullState | null;
+    activePartyCode?: string | null;
+  }) => void;
 }
 
 export function PartyModal({
   token,
   currentUserId,
+  currentUsername,
   party,
   isLocalMode = false,
   onClose,
   onPartyUpdated,
 }: PartyModalProps) {
+  const useCloud = isSyncing(currentUserId);
   const [openParties, setOpenParties] = useState<PartySummary[]>([]);
   const [partyName, setPartyName] = useState('');
   const [partyMode, setPartyMode] = useState<PartyMode>('fresh_start');
@@ -40,6 +61,15 @@ export function PartyModal({
   };
 
   const fetchParties = async () => {
+    if (useCloud) {
+      try {
+        const list = await listCloudParties();
+        setOpenParties(list);
+      } catch (err: any) {
+        setError(`Kan party's niet laden (${err?.code || err?.message || 'onbekend'}).`);
+      }
+      return;
+    }
     if (isLocalMode) {
       const res = localGameAction(currentUserId, '/api/party/list');
       if (res.ok) setOpenParties(res.data.parties || []);
@@ -60,13 +90,47 @@ export function PartyModal({
     if (!party) {
       fetchParties();
     }
-  }, [party]);
+  }, [party, useCloud]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setBusy(true);
     try {
+      if (useCloud) {
+        let backedUpCompany = false;
+        try {
+          const tempCode = '__CREATING__';
+          const freshCompany = enterCloudPartyLocal(currentUserId, tempCode, partyMode);
+          backedUpCompany = true;
+          const created = await createCloudParty({
+            name: partyName,
+            mode: partyMode,
+            username: currentUsername,
+            buildMember: (color) => {
+              const summary = getLocalUserMemberSummary(currentUserId, color);
+              if (!summary) throw new Error('Kan spelerprofiel niet opbouwen.');
+              return summary;
+            },
+          });
+          // Replace temporary code with actual generated Firestore code
+          const updatedCompany = enterCloudPartyLocal(currentUserId, created.code, partyMode);
+          onPartyUpdated({
+            company: updatedCompany || freshCompany,
+            party: created,
+            activePartyCode: created.code,
+          });
+        } catch (err: any) {
+          if (backedUpCompany) {
+            const restored = leaveCloudPartyLocal(currentUserId);
+            if (restored) {
+              onPartyUpdated({ company: restored, party: null, activePartyCode: null });
+            }
+          }
+          setError(err?.message || 'Party aanmaken mislukt.');
+        }
+        return;
+      }
       if (isLocalMode) {
         const res = localGameAction(currentUserId, '/api/party/create', {
           name: partyName,
@@ -98,6 +162,37 @@ export function PartyModal({
     setBusy(true);
     try {
       const code = codeToJoin.trim().toUpperCase();
+      if (useCloud) {
+        let joinedCompany: any = null;
+        let touchedLocal = false;
+        try {
+          const joined = await joinCloudParty({
+            code,
+            username: currentUsername,
+            prepareMember: (mode, color, joinedAtMs) => {
+              joinedCompany = enterCloudPartyLocal(currentUserId, code, mode, joinedAtMs);
+              touchedLocal = true;
+              const summary = getLocalUserMemberSummary(currentUserId, color);
+              if (!summary) throw new Error('Kan spelerprofiel niet opbouwen.');
+              return summary;
+            },
+          });
+          onPartyUpdated({
+            company: joinedCompany,
+            party: joined,
+            activePartyCode: joined.code,
+          });
+        } catch (err: any) {
+          if (touchedLocal) {
+            const restored = leaveCloudPartyLocal(currentUserId);
+            if (restored) {
+              onPartyUpdated({ company: restored, party: null, activePartyCode: null });
+            }
+          }
+          setError(err?.message || 'Kan party niet joinen.');
+        }
+        return;
+      }
       if (isLocalMode) {
         const res = localGameAction(currentUserId, '/api/party/join', { code });
         if (!res.ok) setError(res.data.error || 'Kan party niet joinen.');
@@ -124,6 +219,14 @@ export function PartyModal({
     setError(null);
     setBusy(true);
     try {
+      if (useCloud && party) {
+        try {
+          await updateCloudPartySettings(party.code, newMode, currentUsername);
+        } catch (err: any) {
+          setError(err?.message || 'Alleen de host kan instellingen wijzigen.');
+        }
+        return;
+      }
       if (isLocalMode) {
         const res = localGameAction(currentUserId, '/api/party/settings', {
           mode: newMode,
@@ -147,8 +250,23 @@ export function PartyModal({
   };
 
   const handleLeave = async () => {
+    setError(null);
     setBusy(true);
     try {
+      if (useCloud && party) {
+        try {
+          await leaveCloudParty(party.code, currentUsername);
+          const restoredCompany = leaveCloudPartyLocal(currentUserId);
+          onPartyUpdated({
+            company: restoredCompany,
+            party: null,
+            activePartyCode: null,
+          });
+        } catch (err: any) {
+          setError(err?.message || 'Kon party niet verlaten.');
+        }
+        return;
+      }
       if (isLocalMode) {
         const res = localGameAction(currentUserId, '/api/party/leave');
         if (res.ok) onPartyUpdated(res.data);
@@ -172,6 +290,14 @@ export function PartyModal({
     if (!chatText.trim()) return;
     const msg = chatText.trim();
     setChatText('');
+    if (useCloud && party) {
+      try {
+        await sendCloudPartyChat(party.code, currentUsername, msg);
+      } catch (err: any) {
+        setError(err?.message || 'Bericht versturen mislukt.');
+      }
+      return;
+    }
     if (isLocalMode) {
       const res = localGameAction(currentUserId, '/api/party/chat', { message: msg });
       if (res.ok) onPartyUpdated(res.data);
@@ -269,7 +395,7 @@ export function PartyModal({
                     >
                       <div className="font-semibold">Iedereen begint bij nul</div>
                       <div className="text-slate-500 dark:text-slate-400 mt-0.5">
-                        Elke speler start met €225.000 en 1 Kustvaarder. Uw singleplayer voortgang blijft veilig bewaard.
+                        Elke speler start met €260.000 en 1 Kustvaarder. Uw singleplayer voortgang blijft veilig bewaard.
                       </div>
                     </button>
                     <button
