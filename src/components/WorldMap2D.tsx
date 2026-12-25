@@ -78,9 +78,9 @@ interface CameraState {
   panY: number;
 }
 
-const MIN_ZOOM = 1.0;
+const MIN_ZOOM = 0.65;
 const MAX_ZOOM = 28;
-const DEFAULT_ZOOM = 1.0;
+const DEFAULT_ZOOM = 0.9;
 const DEFAULT_PAN = { x: 0, y: 45 };
 
 type MapCenterId = 'europe' | 'asia' | 'usa';
@@ -105,12 +105,13 @@ function relLonToNormX(lon: number, centerLon: number): number {
 }
 
 function clampPanX(panX: number, baseW: number, viewW: number): number {
-  const maxOffset = Math.max(0, (baseW - viewW) / 2);
+  const sidePadding = viewW * 0.35;
+  const maxOffset = Math.max(sidePadding, (baseW - viewW) / 2 + sidePadding);
   return Math.max(-maxOffset, Math.min(maxOffset, panX));
 }
 
 function clampPanY(panY: number, baseW: number, viewH: number): number {
-  const maxOffset = Math.max(40, baseW * 0.46 - viewH * 0.15);
+  const maxOffset = Math.max(80, baseW * 0.46);
   return Math.max(-maxOffset, Math.min(maxOffset, panY));
 }
 
