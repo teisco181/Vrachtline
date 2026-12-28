@@ -1,5 +1,11 @@
-import type { CompanyState } from './maritime';
-import { getRankForXp } from './ranks';
+import {
+  type BuiltPort,
+  type CompanyState,
+  PORT_TIER_SPECS,
+  PORTS,
+  STATION_MAX_CRANES,
+} from './maritime';
+import { getRankForXp, MAX_RANK_LEVEL } from './ranks';
 
 export type AchievementCategory =
   | 'cargo'
@@ -12,9 +18,16 @@ export type AchievementCategory =
   | 'fuel'
   | 'combat'
   | 'contracts'
-  | 'veteran';
+  | 'veteran'
+  | 'ultra';
 
-export type AchievementRarity = 'bronze' | 'silver' | 'gold' | 'platinum' | 'legendary';
+export type AchievementRarity =
+  | 'bronze'
+  | 'silver'
+  | 'gold'
+  | 'platinum'
+  | 'legendary'
+  | 'ultra';
 
 export interface AchievementDef {
   id: string;
@@ -27,6 +40,9 @@ export interface AchievementDef {
   cashReward: number;
   xpReward: number;
   metric: AchievementMetricKey;
+  isUltra?: boolean;
+  portId?: string;
+  portGoal?: 'visit' | 'own' | 'max';
 }
 
 export type AchievementMetricKey =
@@ -63,9 +79,12 @@ export type AchievementMetricKey =
   | 'cargoOnBoard'
   | 'maxVoyagesSingleShip'
   | 'maxProfitSingleShip'
-  | 'gameDays';
+  | 'gameDays'
+  | 'portMilestone'
+  | 'ultraCompletion';
 
 export const ACHIEVEMENT_CATEGORY_LABELS: Record<AchievementCategory, string> = {
+  ultra: 'Ultra-Prestatie',
   cargo: 'Vracht & Containers',
   voyages: 'Reizen & Afstand',
   wealth: 'Vermogen & Omzet',
@@ -85,6 +104,7 @@ export const ACHIEVEMENT_RARITY_LABELS: Record<AchievementRarity, string> = {
   gold: 'Goud',
   platinum: 'Platina',
   legendary: 'Legende',
+  ultra: 'Ultra',
 };
 
 const ROMAN_CACHE = [
@@ -263,7 +283,7 @@ const SERIES_SPECS: SeriesSpec[] = [
       2, 3, 4, 5, 6, 7, 8, 10, 12, 15,
       20, 25, 30, 40, 50, 65, 80, 100, 125, 150,
       175, 200, 250, 300, 350, 400, 500, 600, 700, 750,
-      800, 850, 900, 950, 999,
+      800, 850, 900, 950, 1000,
     ],
     cashBase: 10_000,
     xpBase: 60,
@@ -616,7 +636,143 @@ const SERIES_SPECS: SeriesSpec[] = [
   },
 ];
 
-export const ACHIEVEMENTS: AchievementDef[] = SERIES_SPECS.flatMap(buildSeries);
+export const MAJOR_PUBLIC_PORTS = PORTS.filter((p) => !p.isSmallPort && !p.isCustom);
+
+// Max port upgrade score: tier(3) + depth(3) + fuelStation(1) + stations(8) + stationLevels(2*2 + 6*1 = 10) + cranes(2*17 + 6*7 = 76) = 101
+export const PORT_MAX_UPGRADE_SCORE =
+  3 +
+  3 +
+  1 +
+  PORT_TIER_SPECS.large.maxStations +
+  PORT_TIER_SPECS.large.maxLargeStations * 2 +
+  PORT_TIER_SPECS.large.maxMediumStations * 1 +
+  PORT_TIER_SPECS.large.maxLargeStations * STATION_MAX_CRANES.large +
+  PORT_TIER_SPECS.large.maxMediumStations * STATION_MAX_CRANES.medium;
+
+export function getPortMaxUpgradeProgress(builtPort: BuiltPort | undefined): {
+  score: number;
+  maxScore: number;
+  isMaxed: boolean;
+} {
+  if (!builtPort) {
+    return { score: 0, maxScore: PORT_MAX_UPGRADE_SCORE, isMaxed: false };
+  }
+  const tierPts = builtPort.tier === 'large' ? 3 : builtPort.tier === 'medium' ? 2 : 1;
+  const depthPts = Math.max(1, Math.min(3, Math.floor(builtPort.depthLevel || 1)));
+  const fuelPts = builtPort.hasFuelStation ? 1 : 0;
+  const stations = Array.isArray(builtPort.stations) ? builtPort.stations : [];
+  const stationCountPts = Math.min(PORT_TIER_SPECS.large.maxStations, stations.length);
+
+  let largeCount = 0;
+  let mediumCount = 0;
+  let totalCranes = 0;
+  let allStationsCranesMaxed = stations.length >= PORT_TIER_SPECS.large.maxStations;
+
+  for (const st of stations) {
+    if (st.level === 'large') largeCount += 1;
+    else if (st.level === 'medium') mediumCount += 1;
+    const cranes = Math.max(0, Math.floor(st.cranes || 0));
+    totalCranes += cranes;
+    if (cranes < STATION_MAX_CRANES[st.level]) {
+      allStationsCranesMaxed = false;
+    }
+  }
+
+  const largeLevelPts = Math.min(PORT_TIER_SPECS.large.maxLargeStations, largeCount) * 2;
+  const mediumLevelPts = Math.min(
+    PORT_TIER_SPECS.large.maxMediumStations,
+    mediumCount + Math.max(0, largeCount - PORT_TIER_SPECS.large.maxLargeStations)
+  );
+  const maxCranesTotal =
+    PORT_TIER_SPECS.large.maxLargeStations * STATION_MAX_CRANES.large +
+    PORT_TIER_SPECS.large.maxMediumStations * STATION_MAX_CRANES.medium;
+  const cranePts = Math.min(maxCranesTotal, totalCranes);
+
+  const rawScore = tierPts + depthPts + fuelPts + stationCountPts + largeLevelPts + mediumLevelPts + cranePts;
+  const isMaxed =
+    builtPort.tier === 'large' &&
+    depthPts >= 3 &&
+    Boolean(builtPort.hasFuelStation) &&
+    stations.length >= PORT_TIER_SPECS.large.maxStations &&
+    largeCount >= PORT_TIER_SPECS.large.maxLargeStations &&
+    mediumCount >= PORT_TIER_SPECS.large.maxMediumStations &&
+    allStationsCranesMaxed;
+
+  return {
+    score: isMaxed ? PORT_MAX_UPGRADE_SCORE : Math.min(PORT_MAX_UPGRADE_SCORE - 1, rawScore),
+    maxScore: PORT_MAX_UPGRADE_SCORE,
+    isMaxed,
+  };
+}
+
+const PORT_ACHIEVEMENTS: AchievementDef[] = MAJOR_PUBLIC_PORTS.flatMap((port): AchievementDef[] => [
+  {
+    id: `port_visit_${port.id}`,
+    category: 'ports',
+    title: `Ontdekking: ${port.name}`,
+    description: `Kom voor het eerst aan in de grote publieke haven ${port.name}.`,
+    target: 1,
+    unitLabel: 'bezoek',
+    rarity: 'bronze',
+    cashReward: 10_000,
+    xpReward: 100,
+    metric: 'portMilestone',
+    portId: port.id,
+    portGoal: 'visit',
+  },
+  {
+    id: `port_own_${port.id}`,
+    category: 'ports',
+    title: `Eigenaar: ${port.name}`,
+    description: `Koop ${port.name} als je eigen haven.`,
+    target: 1,
+    unitLabel: 'eigendom',
+    rarity: 'gold',
+    cashReward: 75_000,
+    xpReward: 500,
+    metric: 'portMilestone',
+    portId: port.id,
+    portGoal: 'own',
+  },
+  {
+    id: `port_max_${port.id}`,
+    category: 'ports',
+    title: `Meesterhaven: ${port.name}`,
+    description: `Koop ${port.name} en haal alle maximale niveaus & upgrades (Grote Haven, 16m, tankstation, 8 stations: 2 groot + 6 middel, alle kranen vol).`,
+    target: PORT_MAX_UPGRADE_SCORE,
+    unitLabel: 'upgrades',
+    rarity: 'legendary',
+    cashReward: 350_000,
+    xpReward: 2_500,
+    metric: 'portMilestone',
+    portId: port.id,
+    portGoal: 'max',
+  },
+]);
+
+export const ULTRA_ACHIEVEMENT_ID = 'ultra_game_completed';
+
+const REGULAR_ACHIEVEMENTS: AchievementDef[] = [
+  ...SERIES_SPECS.flatMap(buildSeries),
+  ...PORT_ACHIEVEMENTS,
+];
+
+export const ULTRA_ACHIEVEMENT: AchievementDef = {
+  id: ULTRA_ACHIEVEMENT_ID,
+  category: 'ultra',
+  title: 'Oppermeester der Wereldzeeën',
+  description:
+    'Speel Vrachtline volledig uit: bereik Rang 1000 (of hoger) én behaal alle andere prestaties.',
+  target: REGULAR_ACHIEVEMENTS.length + 1,
+  unitLabel: 'vereisten',
+  rarity: 'ultra',
+  cashReward: 0,
+  xpReward: 0,
+  metric: 'ultraCompletion',
+  isUltra: true,
+};
+
+export const ACHIEVEMENTS: AchievementDef[] = [...REGULAR_ACHIEVEMENTS, ULTRA_ACHIEVEMENT];
 
 export const ACHIEVEMENT_MAP: Record<string, AchievementDef> = Object.fromEntries(
   ACHIEVEMENTS.map((a) => [a.id, a])
@@ -735,7 +891,57 @@ export function computeAchievementMetrics(company: CompanyState): AchievementMet
     maxVoyagesSingleShip,
     maxProfitSingleShip,
     gameDays: Math.max(1, Math.floor((company.simElapsedHours || 0) / 24) + 1),
+    portMilestone: 0,
+    ultraCompletion: 0,
   };
+}
+
+function getVisitedPortSet(company: CompanyState): Set<string> {
+  const set = new Set<string>();
+  if (Array.isArray(company.visitedPorts)) {
+    for (const pid of company.visitedPorts) {
+      if (typeof pid === 'string' && pid) set.add(pid);
+    }
+  }
+  if (Array.isArray(company.ships)) {
+    for (const sh of company.ships) {
+      if (sh?.currentPortId) set.add(sh.currentPortId);
+    }
+  }
+  return set;
+}
+
+export function getAchievementProgressValue(
+  def: AchievementDef,
+  company: CompanyState,
+  metrics: AchievementMetrics,
+  visitedSet?: Set<string>
+): number {
+  if (def.portId && def.portGoal) {
+    if (def.portGoal === 'visit') {
+      const v = visitedSet ?? getVisitedPortSet(company);
+      return v.has(def.portId) ? 1 : 0;
+    }
+    if (def.portGoal === 'own') {
+      return company.ports?.[def.portId] ? 1 : 0;
+    }
+    if (def.portGoal === 'max') {
+      return getPortMaxUpgradeProgress(company.ports?.[def.portId]).score;
+    }
+  }
+  return metrics[def.metric];
+}
+
+export function isAchievementUnlocked(
+  def: AchievementDef,
+  company: CompanyState,
+  summary: ReturnType<typeof getAchievementSummary>
+): boolean {
+  if (def.isUltra) return summary.ultraUnlocked;
+  if (def.portId && def.portGoal === 'max') {
+    return getPortMaxUpgradeProgress(company.ports?.[def.portId]).isMaxed;
+  }
+  return getAchievementProgressValue(def, company, summary.metrics, summary.visitedPortsSet) >= def.target;
 }
 
 export function getAchievementSummary(company: CompanyState): {
@@ -746,27 +952,53 @@ export function getAchievementSummary(company: CompanyState): {
   claimableCash: number;
   claimableXp: number;
   claimedSet: Set<string>;
+  visitedPortsSet: Set<string>;
   metrics: AchievementMetrics;
+  regularTotal: number;
+  regularUnlockedCount: number;
+  hasMaxRankForUltra: boolean;
+  ultraUnlocked: boolean;
 } {
   const metrics = computeAchievementMetrics(company);
   const claimedSet = new Set(Array.isArray(company.claimedAchievements) ? company.claimedAchievements : []);
+  const visitedPortsSet = getVisitedPortSet(company);
+  let regularUnlockedCount = 0;
   let unlockedCount = 0;
   let claimedCount = 0;
   let claimableCount = 0;
   let claimableCash = 0;
   let claimableXp = 0;
 
-  for (const a of ACHIEVEMENTS) {
-    const val = metrics[a.metric];
-    const unlocked = val >= a.target;
+  // Evaluate all regular achievements first
+  for (const a of REGULAR_ACHIEVEMENTS) {
+    const val = getAchievementProgressValue(a, company, metrics, visitedPortsSet);
+    const unlocked =
+      a.portId && a.portGoal === 'max'
+        ? getPortMaxUpgradeProgress(company.ports?.[a.portId]).isMaxed
+        : val >= a.target;
     const claimed = claimedSet.has(a.id);
-    if (unlocked) unlockedCount += 1;
+    if (unlocked) {
+      regularUnlockedCount += 1;
+      unlockedCount += 1;
+    }
     if (claimed) claimedCount += 1;
     if (unlocked && !claimed) {
       claimableCount += 1;
       claimableCash += a.cashReward;
       claimableXp += a.xpReward;
     }
+  }
+
+  // Evaluate Ultra-Achievement: Rank >= 1000 AND every other achievement unlocked
+  const hasMaxRankForUltra = metrics.rankLevel >= MAX_RANK_LEVEL;
+  metrics.ultraCompletion = regularUnlockedCount + (hasMaxRankForUltra ? 1 : 0);
+  const ultraUnlocked =
+    hasMaxRankForUltra && regularUnlockedCount >= REGULAR_ACHIEVEMENTS.length;
+  const ultraClaimed = claimedSet.has(ULTRA_ACHIEVEMENT_ID);
+  if (ultraUnlocked) unlockedCount += 1;
+  if (ultraClaimed) claimedCount += 1;
+  if (ultraUnlocked && !ultraClaimed) {
+    claimableCount += 1;
   }
 
   return {
@@ -777,6 +1009,11 @@ export function getAchievementSummary(company: CompanyState): {
     claimableCash,
     claimableXp,
     claimedSet,
+    visitedPortsSet,
     metrics,
+    regularTotal: REGULAR_ACHIEVEMENTS.length,
+    regularUnlockedCount,
+    hasMaxRankForUltra,
+    ultraUnlocked,
   };
 }

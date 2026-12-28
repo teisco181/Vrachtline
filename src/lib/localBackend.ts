@@ -147,10 +147,19 @@ import {
 import {
   ACHIEVEMENT_MAP,
   ACHIEVEMENTS,
-  computeAchievementMetrics,
+  getAchievementSummary,
+  isAchievementUnlocked,
 } from '../shared/achievements';
 
 const STORAGE_KEY = 'vrachtline_static_store_v1';
+
+export interface JoinedCloudPartyEntry {
+  code: string;
+  name: string;
+  mode: PartyMode;
+  joinedAtMs: number;
+  color?: string;
+}
 
 interface LocalUser {
   id: string;
@@ -161,6 +170,8 @@ interface LocalUser {
   singleplayerBackup?: CompanyState | null;
   activePartyMode?: PartyMode | null;
   activePartyJoinedAtMs?: number;
+  joinedParties?: JoinedCloudPartyEntry[];
+  freshPartyCompanies?: Record<string, CompanyState>;
 }
 
 interface LocalParty {
@@ -278,6 +289,29 @@ function normalizeLocalCompany(company: CompanyState): CompanyState {
   company.contractsCompleted = Math.max(0, Math.floor(company.contractsCompleted || 0));
   company.fuelBoatRefuels = Math.max(0, Math.floor(company.fuelBoatRefuels || 0));
   company.totalDistanceNm = Math.max(0, Math.round(company.totalDistanceNm || 0));
+  if (!Array.isArray(company.visitedPorts)) {
+    company.visitedPorts = [];
+  } else {
+    company.visitedPorts = Array.from(
+      new Set(company.visitedPorts.filter((pid) => typeof pid === 'string' && pid.length > 0))
+    );
+  }
+  for (const sh of company.ships || []) {
+    if (sh?.currentPortId && !company.visitedPorts.includes(sh.currentPortId)) {
+      company.visitedPorts.push(sh.currentPortId);
+    }
+  }
+  company.ultraAnnouncementChoiceMade = Boolean(company.ultraAnnouncementChoiceMade);
+  company.ultraAnnouncementBroadcasted = Boolean(company.ultraAnnouncementBroadcasted);
+  if (!Array.isArray(company.seenUltraAnnouncementIds)) {
+    company.seenUltraAnnouncementIds = [];
+  } else {
+    company.seenUltraAnnouncementIds = Array.from(
+      new Set(
+        company.seenUltraAnnouncementIds.filter((id) => typeof id === 'string' && id.length > 0)
+      )
+    );
+  }
   for (const pid of Object.keys(company.ports)) {
     if (!getPortById(pid, company.customPorts)) {
       delete company.ports[pid];
@@ -535,6 +569,42 @@ function normalizeLocalCompany(company: CompanyState): CompanyState {
   return company;
 }
 
+function sanitizeJoinedParties(
+  raw: unknown,
+  legacyCode: string | null,
+  legacyMode: PartyMode | null,
+  legacyJoinedAtMs?: number
+): JoinedCloudPartyEntry[] {
+  const map = new Map<string, JoinedCloudPartyEntry>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const code =
+        typeof obj.code === 'string' ? obj.code.trim().toUpperCase() : '';
+      if (!code || code === '__CREATING__') continue;
+      const mode: PartyMode = obj.mode === 'keep_fleet' ? 'keep_fleet' : 'fresh_start';
+      const name =
+        typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : code;
+      const joinedAtMs =
+        typeof obj.joinedAtMs === 'number' && Number.isFinite(obj.joinedAtMs)
+          ? obj.joinedAtMs
+          : Date.now();
+      const color = typeof obj.color === 'string' && obj.color ? obj.color : undefined;
+      map.set(code, { code, name, mode, joinedAtMs, ...(color ? { color } : {}) });
+    }
+  }
+  if (legacyCode && legacyCode !== '__CREATING__' && !map.has(legacyCode)) {
+    map.set(legacyCode, {
+      code: legacyCode,
+      name: legacyCode,
+      mode: legacyMode === 'keep_fleet' ? 'keep_fleet' : 'fresh_start',
+      joinedAtMs: legacyJoinedAtMs ?? Date.now(),
+    });
+  }
+  return Array.from(map.values());
+}
+
 function loadStore(): LocalStore {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -542,14 +612,35 @@ function loadStore(): LocalStore {
       const parsed = JSON.parse(raw) as LocalStore;
       if (parsed.resetEpoch === LOCAL_ONE_TIME_RESET_EPOCH) {
         const users = parsed.users || {};
+        const userPartyMap = parsed.userPartyMap || {};
         for (const u of Object.values(users)) {
           if (u?.company) normalizeLocalCompany(u.company);
+          if (u?.singleplayerBackup) normalizeLocalCompany(u.singleplayerBackup);
+          if (u?.freshPartyCompanies && typeof u.freshPartyCompanies === 'object') {
+            for (const fp of Object.values(u.freshPartyCompanies)) {
+              if (fp) normalizeLocalCompany(fp);
+            }
+          } else {
+            u.freshPartyCompanies = {};
+          }
+          const rawCode = userPartyMap[u.id] ?? null;
+          const legacyCode =
+            rawCode && rawCode !== '__CREATING__' ? rawCode.trim().toUpperCase() : null;
+          u.joinedParties = sanitizeJoinedParties(
+            u.joinedParties,
+            legacyCode,
+            u.activePartyMode ?? null,
+            u.activePartyJoinedAtMs
+          );
+          if (legacyCode && u.activePartyMode === 'fresh_start' && !u.freshPartyCompanies[legacyCode]) {
+            u.freshPartyCompanies[legacyCode] = u.company;
+          }
         }
         return {
           resetEpoch: LOCAL_ONE_TIME_RESET_EPOCH,
           users,
           parties: parsed.parties || {},
-          userPartyMap: parsed.userPartyMap || {},
+          userPartyMap,
           weatherCells: [],
           activeUserId: typeof parsed.activeUserId === 'string' ? parsed.activeUserId : null,
         };
@@ -578,14 +669,31 @@ function loadStore(): LocalStore {
 function serializeUserSaveForCloud(store: LocalStore, u: LocalUser): string {
   const rawCode = store.userPartyMap[u.id] ?? null;
   const activePartyCode = rawCode && rawCode !== '__CREATING__' ? rawCode : null;
-  if (activePartyCode || u.singleplayerBackup) {
+  const joinedParties = (u.joinedParties || []).filter(
+    (p) => p.code && p.code !== '__CREATING__'
+  );
+  const freshPartyCompanies = u.freshPartyCompanies || {};
+  const hasFreshCompanies = Object.keys(freshPartyCompanies).length > 0;
+  if (
+    activePartyCode ||
+    u.singleplayerBackup ||
+    joinedParties.length > 0 ||
+    hasFreshCompanies
+  ) {
+    // Keep active fresh party snapshot synced inside freshPartyCompanies without duplicating needlessly
+    const freshToSave: Record<string, CompanyState> = { ...freshPartyCompanies };
+    if (activePartyCode && u.activePartyMode === 'fresh_start') {
+      freshToSave[activePartyCode] = u.company;
+    }
     return JSON.stringify({
-      __vrachtlineSave: 2,
+      __vrachtlineSave: 3,
       company: u.company,
       singleplayerBackup: u.singleplayerBackup ?? null,
       activePartyCode,
       activePartyMode: u.activePartyMode ?? null,
       activePartyJoinedAtMs: u.activePartyJoinedAtMs ?? null,
+      joinedParties,
+      freshPartyCompanies: freshToSave,
     });
   }
   return JSON.stringify(u.company);
@@ -1548,6 +1656,12 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
       if (ship.voyage.progress >= 1 && !hasPirateAlert) {
         const arrivedVoyage = ship.voyage;
         ship.currentPortId = arrivedVoyage.destinationPortId;
+        if (arrivedVoyage.destinationPortId) {
+          if (!Array.isArray(company.visitedPorts)) company.visitedPorts = [];
+          if (!company.visitedPorts.includes(arrivedVoyage.destinationPortId)) {
+            company.visitedPorts.push(arrivedVoyage.destinationPortId);
+          }
+        }
         ship.voyage = null;
         if (arrivedVoyage.distanceNm > 0 && ship.cargoHold) {
           const distMap: Record<string, number> = { ...(ship.cargoHoldDistanceNm || {}) };
@@ -1804,13 +1918,14 @@ function tryAdvanceRouteSchedule(
   return true;
 }
 
-function buildPublicMemberSummary(
+function buildMemberSummaryFromCompany(
   u: LocalUser,
+  company: CompanyState,
   color: string
 ): PartyMemberSummary {
-  const shipsValue = u.company.ships.reduce((s, sh) => s + getShipSellValue(sh), 0);
-  const ownedPortIds = Object.keys(u.company.ports || {});
-  const allPorts = getAllPorts(u.company.customPorts);
+  const shipsValue = company.ships.reduce((s, sh) => s + getShipSellValue(sh), 0);
+  const ownedPortIds = Object.keys(company.ports || {});
+  const allPorts = getAllPorts(company.customPorts);
   const ports = allPorts
     .filter((p) => ownedPortIds.includes(p.id) || Boolean(p.isCustom))
     .map((p) => ({
@@ -1819,23 +1934,23 @@ function buildPublicMemberSummary(
       lon: p.lon,
       lat: p.lat,
     }));
-  const rigs = (u.company.customRigs || [])
+  const rigs = (company.customRigs || [])
     .filter((r) => r.isCustom)
     .map((r) => ({ id: r.id, name: r.name, lon: r.lon, lat: r.lat }));
-  const fuelStations = (u.company.customFuelStations || [])
+  const fuelStations = (company.customFuelStations || [])
     .filter((f) => f.isCustom)
     .map((f) => ({ id: f.id, name: f.name, lon: f.lon, lat: f.lat }));
 
   return {
     userId: u.id,
     username: u.username,
-    companyName: u.company.companyName,
+    companyName: company.companyName,
     color,
-    balance: Math.round(u.company.balance),
-    netWorth: Math.round(u.company.balance + shipsValue),
-    shipCount: u.company.ships.length,
-    totalContainersDelivered: u.company.totalContainersDelivered,
-    ships: u.company.ships.map((s) => {
+    balance: Math.round(company.balance),
+    netWorth: Math.round(company.balance + shipsValue),
+    shipCount: company.ships.length,
+    totalContainersDelivered: company.totalContainersDelivered,
+    ships: company.ships.map((s) => {
       if (s.voyage) {
         const pos = interpolateShipPosition(s.voyage.waypoints, s.voyage.progress);
         return {
@@ -1854,9 +1969,9 @@ function buildPublicMemberSummary(
       const p = s.currentPortId
         ? getLocationById(
             s.currentPortId,
-            u.company.customPorts,
-            u.company.customRigs,
-            u.company.customFuelStations
+            company.customPorts,
+            company.customRigs,
+            company.customFuelStations
           )
         : undefined;
       return {
@@ -1876,6 +1991,13 @@ function buildPublicMemberSummary(
     rigs,
     fuelStations,
   };
+}
+
+function buildPublicMemberSummary(
+  u: LocalUser,
+  color: string
+): PartyMemberSummary {
+  return buildMemberSummaryFromCompany(u, u.company, color);
 }
 
 function serializeLocalParty(store: LocalStore, party: LocalParty): PartyFullState {
@@ -2071,6 +2193,22 @@ export function tickLocalSimulation(userId: string) {
   const partyCode = store.userPartyMap[userId];
   const party = partyCode ? store.parties[partyCode] : undefined;
   advanceCompany(user.company, nowMs, party?.timeScale);
+  // Keep shared singleplayer / keep_fleet company ticking even while inside a fresh_start party
+  if (user.singleplayerBackup) {
+    advanceCompany(user.singleplayerBackup, nowMs);
+  }
+  // Keep other fresh_start parties ticking smoothly in the background
+  if (user.freshPartyCompanies) {
+    for (const [fCode, fCompany] of Object.entries(user.freshPartyCompanies)) {
+      if (!fCompany) continue;
+      if (fCode === partyCode && user.activePartyMode === 'fresh_start') {
+        // Keep map entry aligned with the active company object
+        user.freshPartyCompanies[fCode] = user.company;
+      } else {
+        advanceCompany(fCompany, nowMs);
+      }
+    }
+  }
   if (party) {
     for (const member of Object.values(store.users)) {
       if (member.id !== userId && store.userPartyMap[member.id] === party.code) {
@@ -4305,17 +4443,24 @@ export function localGameAction(
     if (company.claimedAchievements.includes(def.id)) {
       return fail(400, 'Deze prestatie is al geclaimd.');
     }
-    const metrics = computeAchievementMetrics(company);
-    if (metrics[def.metric] < def.target) {
+    const summary = getAchievementSummary(company);
+    const unlocked = isAchievementUnlocked(def, company, summary);
+    if (!unlocked) {
       return fail(400, 'Je hebt deze prestatie nog niet behaald.');
     }
     company.claimedAchievements.push(def.id);
-    company.balance = Number((company.balance + def.cashReward).toFixed(2));
-    grantXp(company, def.xpReward);
+    if (def.cashReward > 0) {
+      company.balance = Number((company.balance + def.cashReward).toFixed(2));
+    }
+    if (def.xpReward > 0) {
+      grantXp(company, def.xpReward);
+    }
     appendLog(
       company,
       'event',
-      `Prestatie behaald: ${def.title}! (+€${def.cashReward.toLocaleString('nl-NL')} · +${def.xpReward.toLocaleString('nl-NL')} XP)`
+      def.isUltra
+        ? `ULTRA-PRESTATIE BEHAALD: ${def.title}! Je hebt Vrachtline volledig uitgespeeld!`
+        : `Prestatie behaald: ${def.title}! (+€${def.cashReward.toLocaleString('nl-NL')} · +${def.xpReward.toLocaleString('nl-NL')} XP)`
     );
     return ok({
       claimedId: def.id,
@@ -4329,35 +4474,80 @@ export function localGameAction(
       company.claimedAchievements = [];
     }
     const claimedSet = new Set(company.claimedAchievements);
-    const metrics = computeAchievementMetrics(company);
+    const summary = getAchievementSummary(company);
     let claimedCount = 0;
     let totalCash = 0;
     let totalXp = 0;
+    let claimedUltra = false;
     for (const def of ACHIEVEMENTS) {
       if (claimedSet.has(def.id)) continue;
-      if (metrics[def.metric] >= def.target) {
+      if (isAchievementUnlocked(def, company, summary)) {
         company.claimedAchievements.push(def.id);
         claimedSet.add(def.id);
         claimedCount += 1;
         totalCash += def.cashReward;
         totalXp += def.xpReward;
+        if (def.isUltra) claimedUltra = true;
       }
     }
     if (claimedCount === 0) {
       return fail(400, 'Er zijn momenteel geen voltooide prestaties om te claimen.');
     }
-    company.balance = Number((company.balance + totalCash).toFixed(2));
-    grantXp(company, totalXp);
+    if (totalCash > 0) {
+      company.balance = Number((company.balance + totalCash).toFixed(2));
+    }
+    if (totalXp > 0) {
+      grantXp(company, totalXp);
+    }
     appendLog(
       company,
       'event',
-      `${claimedCount} prestatie${claimedCount === 1 ? '' : 's'} geclaimd! (+€${totalCash.toLocaleString('nl-NL')} · +${totalXp.toLocaleString('nl-NL')} XP)`
+      claimedUltra
+        ? `ULTRA-PRESTATIE BEHAALD & ${claimedCount} prestatie${claimedCount === 1 ? '' : 's'} geclaimd! (+€${totalCash.toLocaleString('nl-NL')} · +${totalXp.toLocaleString('nl-NL')} XP)`
+        : `${claimedCount} prestatie${claimedCount === 1 ? '' : 's'} geclaimd! (+€${totalCash.toLocaleString('nl-NL')} · +${totalXp.toLocaleString('nl-NL')} XP)`
     );
     return ok({
       claimedCount,
       totalCash,
       totalXp,
+      claimedUltra,
     });
+  }
+
+  if (url === '/api/game/ultra/choice') {
+    const broadcast = Boolean(body.broadcast);
+    company.ultraAnnouncementChoiceMade = true;
+    if (broadcast) {
+      company.ultraAnnouncementBroadcasted = true;
+      appendLog(
+        company,
+        'event',
+        'Je Ultra-Prestatie is eenmalig gedeeld met alle accounts in Vrachtline!'
+      );
+    } else {
+      appendLog(
+        company,
+        'event',
+        'Je hebt ervoor gekozen om je Ultra-Prestatie privé te houden.'
+      );
+    }
+    return ok();
+  }
+
+  if (url === '/api/game/ultra/seen') {
+    const announcementId =
+      typeof body.announcementId === 'string' ? body.announcementId.trim() : '';
+    if (!announcementId) return ok();
+    if (!Array.isArray(company.seenUltraAnnouncementIds)) {
+      company.seenUltraAnnouncementIds = [];
+    }
+    if (!company.seenUltraAnnouncementIds.includes(announcementId)) {
+      company.seenUltraAnnouncementIds.push(announcementId);
+      if (company.seenUltraAnnouncementIds.length > 100) {
+        company.seenUltraAnnouncementIds = company.seenUltraAnnouncementIds.slice(-100);
+      }
+    }
+    return ok();
   }
 
   return fail(404, 'Actie niet ondersteund.');
@@ -4381,16 +4571,24 @@ export function importCloudUser(
   let activePartyCode: string | null = null;
   let activePartyMode: PartyMode | null = null;
   let activePartyJoinedAtMs: number | undefined;
+  let joinedParties: JoinedCloudPartyEntry[] = [];
+  let freshPartyCompanies: Record<string, CompanyState> = {};
 
   if (saved) {
     const parsed = JSON.parse(saved);
-    if (parsed && typeof parsed === 'object' && parsed.__vrachtlineSave === 2 && parsed.company) {
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      (parsed.__vrachtlineSave === 2 || parsed.__vrachtlineSave === 3) &&
+      parsed.company
+    ) {
       company = parsed.company as CompanyState;
       singleplayerBackup = (parsed.singleplayerBackup as CompanyState | null) ?? null;
       activePartyCode =
         typeof parsed.activePartyCode === 'string' && parsed.activePartyCode.trim()
           ? parsed.activePartyCode.trim().toUpperCase()
           : null;
+      if (activePartyCode === '__CREATING__') activePartyCode = null;
       activePartyMode =
         parsed.activePartyMode === 'fresh_start' || parsed.activePartyMode === 'keep_fleet'
           ? parsed.activePartyMode
@@ -4399,6 +4597,23 @@ export function importCloudUser(
         typeof parsed.activePartyJoinedAtMs === 'number'
           ? parsed.activePartyJoinedAtMs
           : undefined;
+      if (parsed.freshPartyCompanies && typeof parsed.freshPartyCompanies === 'object') {
+        for (const [k, v] of Object.entries(parsed.freshPartyCompanies)) {
+          const cleanKey = k.trim().toUpperCase();
+          if (cleanKey && cleanKey !== '__CREATING__' && v && typeof v === 'object') {
+            freshPartyCompanies[cleanKey] = normalizeLocalCompany(v as CompanyState);
+          }
+        }
+      }
+      joinedParties = sanitizeJoinedParties(
+        parsed.joinedParties,
+        activePartyCode,
+        activePartyMode,
+        activePartyJoinedAtMs
+      );
+      if (activePartyCode && activePartyMode === 'fresh_start') {
+        freshPartyCompanies[activePartyCode] = company;
+      }
     } else {
       company = parsed as CompanyState;
     }
@@ -4406,7 +4621,16 @@ export function importCloudUser(
     company = old?.company ?? createInitialCompanyState(companyName || `${username} Rederij`);
   }
 
-  advanceCompany(company, Date.now());
+  normalizeLocalCompany(company);
+  if (singleplayerBackup) normalizeLocalCompany(singleplayerBackup);
+  const nowMs = Date.now();
+  advanceCompany(company, nowMs);
+  if (singleplayerBackup) advanceCompany(singleplayerBackup, nowMs);
+  for (const [fCode, fComp] of Object.entries(freshPartyCompanies)) {
+    if (fCode === activePartyCode && activePartyMode === 'fresh_start') continue;
+    advanceCompany(fComp, nowMs);
+  }
+
   store.users[uid] = {
     id: uid,
     username,
@@ -4416,6 +4640,8 @@ export function importCloudUser(
     singleplayerBackup,
     activePartyMode,
     activePartyJoinedAtMs,
+    joinedParties,
+    freshPartyCompanies,
   };
   if (activePartyCode) {
     store.userPartyMap[uid] = activePartyCode;
@@ -4432,6 +4658,7 @@ export function importCloudUser(
     company,
     party: null,
     activePartyCode,
+    joinedParties,
     weatherCells: store.weatherCells,
     portMarkets: buildPortMarkets(store.weatherCells),
     isLocalMode: true,
@@ -4450,10 +4677,22 @@ export function restoreCloudSessionUser(
   const username = existingUser?.username || fallbackName;
 
   if (existingUser && (sessionMatches || !saved)) {
-    advanceCompany(existingUser.company, Date.now());
+    const nowMs = Date.now();
+    advanceCompany(existingUser.company, nowMs);
+    if (existingUser.singleplayerBackup) {
+      advanceCompany(existingUser.singleplayerBackup, nowMs);
+    }
     store.activeUserId = uid;
     const rawPartyCode = store.userPartyMap[uid] ?? null;
-    const activePartyCode = rawPartyCode && rawPartyCode !== '__CREATING__' ? rawPartyCode : null;
+    const activePartyCode =
+      rawPartyCode && rawPartyCode !== '__CREATING__' ? rawPartyCode : null;
+    const joinedParties = sanitizeJoinedParties(
+      existingUser.joinedParties,
+      activePartyCode,
+      existingUser.activePartyMode ?? null,
+      existingUser.activePartyJoinedAtMs
+    );
+    existingUser.joinedParties = joinedParties;
     setActiveCloudPartyContext(activePartyCode, existingUser.username);
     saveStore(store);
 
@@ -4463,6 +4702,7 @@ export function restoreCloudSessionUser(
       company: existingUser.company,
       party: null,
       activePartyCode,
+      joinedParties,
       weatherCells: store.weatherCells,
       portMarkets: buildPortMarkets(store.weatherCells),
       isLocalMode: true as const,
@@ -4476,99 +4716,284 @@ export function restoreCloudSessionUser(
   return null;
 }
 
+function getSharedSingleplayerCompany(user: LocalUser): CompanyState {
+  if (user.activePartyMode === 'fresh_start' && user.singleplayerBackup) {
+    return user.singleplayerBackup;
+  }
+  return user.company;
+}
+
+function saveOutgoingContextSnapshot(store: LocalStore, user: LocalUser) {
+  if (!user.freshPartyCompanies) user.freshPartyCompanies = {};
+  const currentRaw = store.userPartyMap[user.id] ?? null;
+  const currentCode =
+    currentRaw && currentRaw !== '__CREATING__' ? currentRaw.trim().toUpperCase() : null;
+
+  if (currentCode && user.activePartyMode === 'fresh_start') {
+    user.freshPartyCompanies[currentCode] = user.company;
+  } else {
+    // Outgoing context is singleplayer or a keep_fleet party (both share the same fleet!)
+    if (user.singleplayerBackup) {
+      user.singleplayerBackup = user.company;
+    }
+  }
+}
+
 export function enterCloudPartyLocal(
   userId: string,
   code: string,
   mode: PartyMode,
-  joinedAtMs: number = Date.now()
+  joinedAtMs: number = Date.now(),
+  partyName?: string
 ): CompanyState | null {
   const store = loadStore();
   const user = store.users[userId];
   if (!user) return null;
 
   const cleanCode = code.trim().toUpperCase();
-  const currentCode = store.userPartyMap[userId];
+  if (!cleanCode || cleanCode === '__CREATING__') return user.company;
 
-  if (currentCode === cleanCode) {
-    setActiveCloudPartyContext(cleanCode, user.username);
-    return user.company;
+  if (!user.freshPartyCompanies) user.freshPartyCompanies = {};
+  if (!user.joinedParties) user.joinedParties = [];
+
+  const currentRaw = store.userPartyMap[userId] ?? null;
+  const currentCode =
+    currentRaw && currentRaw !== '__CREATING__' ? currentRaw.trim().toUpperCase() : null;
+
+  // Upsert into joinedParties list
+  const existingIdx = user.joinedParties.findIndex((p) => p.code === cleanCode);
+  const resolvedName =
+    partyName?.trim() ||
+    (existingIdx >= 0 ? user.joinedParties[existingIdx].name : cleanCode);
+  const existingColor = existingIdx >= 0 ? user.joinedParties[existingIdx].color : undefined;
+  const entry: JoinedCloudPartyEntry = {
+    code: cleanCode,
+    name: resolvedName,
+    mode,
+    joinedAtMs: existingIdx >= 0 ? user.joinedParties[existingIdx].joinedAtMs : joinedAtMs,
+    ...(existingColor ? { color: existingColor } : {}),
+  };
+  if (existingIdx >= 0) {
+    user.joinedParties[existingIdx] = entry;
+  } else {
+    user.joinedParties.push(entry);
   }
 
-  if (currentCode === '__CREATING__' && cleanCode !== '__CREATING__') {
-    store.userPartyMap[userId] = cleanCode;
+  if (currentCode === cleanCode) {
     user.activePartyMode = mode;
-    user.activePartyJoinedAtMs = joinedAtMs;
-    if (user.company.logs?.length) {
-      for (const entry of user.company.logs) {
-        if (entry.message.includes('__CREATING__')) {
-          entry.message = entry.message.replace(/__CREATING__/g, cleanCode);
-        }
-      }
-    }
+    user.activePartyJoinedAtMs = entry.joinedAtMs;
     setActiveCloudPartyContext(cleanCode, user.username);
     saveStore(store);
     return user.company;
   }
 
+  // Persist outgoing active company cleanly before switching context
+  saveOutgoingContextSnapshot(store, user);
+  const sharedCompany = getSharedSingleplayerCompany(user);
+  const nowMs = Date.now();
+
   if (mode === 'fresh_start') {
-    if (!user.singleplayerBackup) {
-      user.singleplayerBackup = JSON.parse(JSON.stringify(user.company));
+    // Ensure singleplayerBackup holds the live shared company
+    user.singleplayerBackup = sharedCompany;
+    let targetCompany = user.freshPartyCompanies[cleanCode];
+    if (!targetCompany) {
+      targetCompany = createInitialCompanyState(sharedCompany.companyName);
+      targetCompany.lastTickMs = nowMs;
+      appendLog(
+        targetCompany,
+        'voyage',
+        `Nieuwe party ${cleanCode} gestart (Iedereen begint bij nul). Uw singleplayer & eigen-vloot party's lopen gewoon door!`
+      );
+      user.freshPartyCompanies[cleanCode] = targetCompany;
+    } else {
+      normalizeLocalCompany(targetCompany);
+      advanceCompany(targetCompany, nowMs);
     }
-    const fresh = createInitialCompanyState(user.company.companyName);
-    fresh.lastTickMs = Date.now();
-    appendLog(
-      fresh,
-      'voyage',
-      `Nieuwe party ${cleanCode} gestart (Iedereen begint bij nul). Uw originele singleplayer-rederij is veilig bewaard!`
-    );
-    user.company = fresh;
+    user.company = targetCompany;
   } else {
+    // keep_fleet shares the EXACT same company object as singleplayer and other keep_fleet parties
+    advanceCompany(sharedCompany, nowMs);
+    user.company = sharedCompany;
     user.singleplayerBackup = null;
-    appendLog(
-      user.company,
-      'voyage',
-      `U bent aangesloten bij party ${cleanCode} met uw eigen vloot en saldo.`
-    );
+    if (existingIdx < 0) {
+      appendLog(
+        user.company,
+        'voyage',
+        `Aangesloten bij party ${cleanCode} met uw eigen vloot — blijft gesynchroniseerd met singleplayer en al uw eigen-vloot party's.`
+      );
+    }
   }
 
   store.userPartyMap[userId] = cleanCode;
   user.activePartyMode = mode;
-  user.activePartyJoinedAtMs = joinedAtMs;
+  user.activePartyJoinedAtMs = entry.joinedAtMs;
   setActiveCloudPartyContext(cleanCode, user.username);
   saveStore(store);
   return user.company;
 }
 
-export function leaveCloudPartyLocal(userId: string): CompanyState | null {
+export function switchActiveCloudContextLocal(
+  userId: string,
+  targetCode: string | null
+): { company: CompanyState; activePartyCode: string | null; joinedParties: JoinedCloudPartyEntry[] } | null {
   const store = loadStore();
   const user = store.users[userId];
   if (!user) return null;
 
-  if (user.singleplayerBackup) {
-    const restored = JSON.parse(JSON.stringify(user.singleplayerBackup)) as CompanyState;
-    advanceCompany(restored, Date.now());
-    appendLog(
-      restored,
-      'voyage',
-      'Party verlaten — uw originele singleplayer-rederij is volledig hersteld!'
-    );
-    user.company = restored;
+  if (!user.freshPartyCompanies) user.freshPartyCompanies = {};
+  if (!user.joinedParties) user.joinedParties = [];
+
+  const cleanTarget = targetCode ? targetCode.trim().toUpperCase() : null;
+  const nowMs = Date.now();
+
+  saveOutgoingContextSnapshot(store, user);
+  const sharedCompany = getSharedSingleplayerCompany(user);
+
+  if (!cleanTarget) {
+    // Switch to Singleplayer (shared fleet)
+    advanceCompany(sharedCompany, nowMs);
+    user.company = sharedCompany;
     user.singleplayerBackup = null;
-  } else {
-    appendLog(user.company, 'voyage', 'Party verlaten — u speelt verder in singleplayer.');
+    delete store.userPartyMap[userId];
+    user.activePartyMode = null;
+    user.activePartyJoinedAtMs = undefined;
+    setActiveCloudPartyContext(null, user.username);
+    saveStore(store);
+    return {
+      company: user.company,
+      activePartyCode: null,
+      joinedParties: [...user.joinedParties],
+    };
   }
 
-  delete store.userPartyMap[userId];
-  user.activePartyMode = null;
-  user.activePartyJoinedAtMs = undefined;
-  setActiveCloudPartyContext(null, user.username);
+  const entry = user.joinedParties.find((p) => p.code === cleanTarget);
+  if (!entry) return null;
+
+  if (entry.mode === 'fresh_start') {
+    user.singleplayerBackup = sharedCompany;
+    let targetCompany = user.freshPartyCompanies[cleanTarget];
+    if (!targetCompany) {
+      targetCompany = createInitialCompanyState(sharedCompany.companyName);
+      targetCompany.lastTickMs = nowMs;
+      user.freshPartyCompanies[cleanTarget] = targetCompany;
+    } else {
+      normalizeLocalCompany(targetCompany);
+      advanceCompany(targetCompany, nowMs);
+    }
+    user.company = targetCompany;
+  } else {
+    advanceCompany(sharedCompany, nowMs);
+    user.company = sharedCompany;
+    user.singleplayerBackup = null;
+  }
+
+  store.userPartyMap[userId] = cleanTarget;
+  user.activePartyMode = entry.mode;
+  user.activePartyJoinedAtMs = entry.joinedAtMs;
+  setActiveCloudPartyContext(cleanTarget, user.username);
+  saveStore(store);
+
+  return {
+    company: user.company,
+    activePartyCode: cleanTarget,
+    joinedParties: [...user.joinedParties],
+  };
+}
+
+export function leaveCloudPartyLocal(
+  userId: string,
+  codeToLeave?: string
+): CompanyState | null {
+  const store = loadStore();
+  const user = store.users[userId];
+  if (!user) return null;
+
+  if (!user.freshPartyCompanies) user.freshPartyCompanies = {};
+  if (!user.joinedParties) user.joinedParties = [];
+
+  const currentRaw = store.userPartyMap[userId] ?? null;
+  const currentCode =
+    currentRaw && currentRaw !== '__CREATING__' ? currentRaw.trim().toUpperCase() : null;
+  const targetCode = codeToLeave
+    ? codeToLeave.trim().toUpperCase()
+    : currentCode;
+
+  if (!targetCode) return user.company;
+
+  // Remove only the specified party
+  user.joinedParties = user.joinedParties.filter((p) => p.code !== targetCode);
+  delete user.freshPartyCompanies[targetCode];
+
+  if (currentCode === targetCode) {
+    // User left the currently active party -> switch back to Singleplayer
+    const sharedCompany = getSharedSingleplayerCompany(user);
+    advanceCompany(sharedCompany, Date.now());
+    appendLog(
+      sharedCompany,
+      'voyage',
+      user.activePartyMode === 'fresh_start'
+        ? `Party ${targetCode} verlaten — uw singleplayer-rederij is hersteld.`
+        : `Party ${targetCode} verlaten — u speelt verder in singleplayer.`
+    );
+    user.company = sharedCompany;
+    user.singleplayerBackup = null;
+    delete store.userPartyMap[userId];
+    user.activePartyMode = null;
+    user.activePartyJoinedAtMs = undefined;
+    setActiveCloudPartyContext(null, user.username);
+  }
+
   saveStore(store);
   return user.company;
 }
 
+export function getLocalJoinedParties(userId: string): JoinedCloudPartyEntry[] {
+  const store = loadStore();
+  const user = store.users[userId];
+  if (!user) return [];
+  const rawCode = store.userPartyMap[userId] ?? null;
+  const activeCode =
+    rawCode && rawCode !== '__CREATING__' ? rawCode.trim().toUpperCase() : null;
+  return sanitizeJoinedParties(
+    user.joinedParties,
+    activeCode,
+    user.activePartyMode ?? null,
+    user.activePartyJoinedAtMs
+  );
+}
+
+export function updateLocalJoinedPartyMeta(
+  userId: string,
+  code: string,
+  patch: { name?: string; color?: string; mode?: PartyMode }
+) {
+  const store = loadStore();
+  const user = store.users[userId];
+  if (!user) return;
+  const cleanCode = code.trim().toUpperCase();
+  if (!user.joinedParties) return;
+  const entry = user.joinedParties.find((p) => p.code === cleanCode);
+  if (!entry) return;
+  let changed = false;
+  if (patch.name && patch.name.trim() && entry.name !== patch.name.trim()) {
+    entry.name = patch.name.trim();
+    changed = true;
+  }
+  if (patch.color && entry.color !== patch.color) {
+    entry.color = patch.color;
+    changed = true;
+  }
+  if (patch.mode && entry.mode !== patch.mode) {
+    entry.mode = patch.mode;
+    changed = true;
+  }
+  if (changed) saveStore(store);
+}
+
 export function getLocalUserPartyCode(userId: string): string | null {
   const store = loadStore();
-  return store.userPartyMap[userId] ?? null;
+  const raw = store.userPartyMap[userId] ?? null;
+  return raw && raw !== '__CREATING__' ? raw : null;
 }
 
 export function getLocalUserJoinedAt(userId: string): number {
@@ -4584,5 +5009,75 @@ export function getLocalUserMemberSummary(
   const user = store.users[userId];
   if (!user) return null;
   return buildPublicMemberSummary(user, color);
+}
+
+export function getLocalPartyCandidateSummary(
+  userId: string,
+  mode: PartyMode,
+  color: string = PLAYER_COLORS[0],
+  existingPartyCode?: string
+): PartyMemberSummary | null {
+  const store = loadStore();
+  const user = store.users[userId];
+  if (!user) return null;
+  const shared = getSharedSingleplayerCompany(user);
+  if (mode === 'fresh_start') {
+    const cleanCode = existingPartyCode?.trim().toUpperCase();
+    const existingFresh =
+      cleanCode && user.freshPartyCompanies
+        ? user.freshPartyCompanies[cleanCode]
+        : undefined;
+    if (existingFresh) {
+      return buildMemberSummaryFromCompany(user, existingFresh, color);
+    }
+    const fresh = createInitialCompanyState(shared.companyName);
+    return buildMemberSummaryFromCompany(user, fresh, color);
+  }
+  return buildMemberSummaryFromCompany(user, shared, color);
+}
+
+export function getLocalMultiPartySyncPayloads(
+  userId: string,
+  activeColorMap?: Record<string, string>
+): { code: string; joinedAtMs: number; summary: PartyMemberSummary }[] {
+  const store = loadStore();
+  const user = store.users[userId];
+  if (!user) return [];
+
+  const rawCode = store.userPartyMap[userId] ?? null;
+  const activeCode =
+    rawCode && rawCode !== '__CREATING__' ? rawCode.trim().toUpperCase() : null;
+  const joined = sanitizeJoinedParties(
+    user.joinedParties,
+    activeCode,
+    user.activePartyMode ?? null,
+    user.activePartyJoinedAtMs
+  );
+  if (joined.length === 0) return [];
+
+  const sharedCompany = getSharedSingleplayerCompany(user);
+  const payloads: { code: string; joinedAtMs: number; summary: PartyMemberSummary }[] = [];
+
+  for (const entry of joined) {
+    const color =
+      activeColorMap?.[entry.code] || entry.color || PLAYER_COLORS[0];
+    let targetCompany: CompanyState | undefined;
+    if (entry.mode === 'keep_fleet') {
+      // ALL keep_fleet parties always sync the shared singleplayer company!
+      targetCompany = sharedCompany;
+    } else if (entry.code === activeCode && user.activePartyMode === 'fresh_start') {
+      targetCompany = user.company;
+    } else {
+      targetCompany = user.freshPartyCompanies?.[entry.code];
+    }
+    if (!targetCompany) continue;
+    payloads.push({
+      code: entry.code,
+      joinedAtMs: entry.joinedAtMs,
+      summary: buildMemberSummaryFromCompany(user, targetCompany, color),
+    });
+  }
+
+  return payloads;
 }
 

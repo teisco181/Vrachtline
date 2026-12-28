@@ -97,6 +97,31 @@ service cloud.firestore {
       }
     }
 
+    // Eenmalige wereld-aankondiging bij het behalen van de Ultra-Prestatie
+    match /ultraAnnouncements/{uid} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly([
+          'userId',
+          'username',
+          'companyName',
+          'rankLevel',
+          'completedAtMs'
+        ])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.username is string
+        && request.resource.data.username.size() >= 1
+        && request.resource.data.username.size() <= 30
+        && request.resource.data.companyName is string
+        && request.resource.data.companyName.size() >= 1
+        && request.resource.data.companyName.size() <= 50
+        && request.resource.data.rankLevel is int
+        && request.resource.data.rankLevel >= 1000
+        && request.resource.data.completedAtMs is number;
+      allow update, delete: if false;
+    }
+
     // Alles wat niet hierboven staat is standaard geblokkeerd
     match /{document=**} {
       allow read, write: if false;

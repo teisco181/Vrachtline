@@ -329,6 +329,10 @@ export interface CompanyState {
   contractsCompleted?: number; // totaal aantal voltooide contracten
   fuelBoatRefuels?: number; // totaal aantal bijtank-missies op zee
   totalDistanceNm?: number; // totaal afgelegde zeemijlen
+  visitedPorts?: string[]; // IDs van havens waar minstens één schip ooit is geweest
+  ultraAnnouncementChoiceMade?: boolean; // speler heeft keuze gemaakt voor eenmalige wereld-popup
+  ultraAnnouncementBroadcasted?: boolean; // speler heeft Ultra-Prestatie eenmalig naar iedereen verstuurd
+  seenUltraAnnouncementIds?: string[]; // IDs van wereld-popups die dit account al heeft gezien
   lastTickMs: number;
 }
 

@@ -124,7 +124,9 @@ export function RanksModal({ xp, onClose }: RanksModalProps) {
   const progress = getRankProgress(xp);
   const currentLvl = progress.current.level;
   const [tab, setTab] = useState<'overview' | 'all'>('overview');
-  const [page, setPage] = useState<number>(() => Math.floor((currentLvl - 1) / PAGE_SIZE));
+  const [page, setPage] = useState<number>(() =>
+    Math.min(TOTAL_PAGES - 1, Math.floor((currentLvl - 1) / PAGE_SIZE))
+  );
   const [mobileTopCollapsed, setMobileTopCollapsed] = useState(false);
 
   const coreRanks = useMemo(() => Array.from({ length: 8 }, (_, i) => getRankByLevel(i + 1)), []);
@@ -178,12 +180,16 @@ export function RanksModal({ xp, onClose }: RanksModalProps) {
               </div>
               <div className="min-w-0">
                 <h2 className="text-base sm:text-lg font-extrabold text-sky-950 dark:text-white truncate">
-                  Rang {progress.current.level} / {MAX_RANK_LEVEL}: {progress.current.title}
+                  {progress.current.level > MAX_RANK_LEVEL
+                    ? `Prestigerang ${progress.current.level}: ${progress.current.title}`
+                    : `Rang ${progress.current.level} / ${MAX_RANK_LEVEL}: ${progress.current.title}`}
                 </h2>
                 <p className="text-[11px] font-bold text-slate-600 dark:text-sky-300 tabular-nums">
                   {progress.xp.toLocaleString('nl-NL')} XP
                   {progress.next
-                    ? ` · Nog ${progress.xpNeededForNext.toLocaleString('nl-NL')} XP voor Rang ${progress.next.level} (+${formatEur(progress.next.cashBonus)})`
+                    ? progress.next.cashBonus > 0
+                      ? ` · Nog ${progress.xpNeededForNext.toLocaleString('nl-NL')} XP voor Rang ${progress.next.level} (+${formatEur(progress.next.cashBonus)})`
+                      : ` · Nog ${progress.xpNeededForNext.toLocaleString('nl-NL')} XP voor Prestigerang ${progress.next.level} (geen geldbonus)`
                     : ' · Hoogste rang bereikt!'}
                 </p>
               </div>

@@ -66,13 +66,40 @@ let latest = '';
 let last = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
-// Party member sync throttling (max 1 write per 5 seconds, free Spark-plan friendly)
+// Per-party member sync throttling (max 1 write per 5s per party, Spark-plan friendly)
+interface PartySyncSlot {
+  pending: CloudMemberDoc | null;
+  lastPushMs: number;
+  lastSig: string;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 let activePartyCode: string | null = null;
 let activeUsername = '';
-let pendingMember: { code: string; data: CloudMemberDoc } | null = null;
-let lastMemberPushMs = 0;
-let lastMemberSig = '';
-let memberTimer: ReturnType<typeof setTimeout> | null = null;
+const partySyncSlots = new Map<string, PartySyncSlot>();
+
+function getSyncSlot(code: string): PartySyncSlot {
+  let slot = partySyncSlots.get(code);
+  if (!slot) {
+    slot = { pending: null, lastPushMs: 0, lastSig: '', timer: null };
+    partySyncSlots.set(code, slot);
+  }
+  return slot;
+}
+
+function clearSyncSlot(code: string) {
+  const slot = partySyncSlots.get(code);
+  if (!slot) return;
+  if (slot.timer) clearTimeout(slot.timer);
+  partySyncSlots.delete(code);
+}
+
+function clearAllSyncSlots() {
+  for (const slot of partySyncSlots.values()) {
+    if (slot.timer) clearTimeout(slot.timer);
+  }
+  partySyncSlots.clear();
+}
 
 export interface CloudMemberDoc extends PartyMemberSummary {
   joinedAtMs: number;
@@ -183,42 +210,41 @@ function memberSignature(data: CloudMemberDoc): string {
   return JSON.stringify(rest);
 }
 
-async function flushPartyMember() {
-  if (memberTimer) clearTimeout(memberTimer);
-  memberTimer = null;
-  if (!activeUid || !pendingMember) return;
-  const { code, data } = pendingMember;
-  if (code !== activePartyCode) {
-    pendingMember = null;
-    return;
-  }
+async function flushPartyMember(code: string) {
+  const slot = partySyncSlots.get(code);
+  if (!slot) return;
+  if (slot.timer) clearTimeout(slot.timer);
+  slot.timer = null;
+  if (!activeUid || !slot.pending) return;
+
+  const data = slot.pending;
   const sig = memberSignature(data);
-  if (sig === lastMemberSig) {
-    pendingMember = null;
+  if (sig === slot.lastSig) {
+    slot.pending = null;
     return;
   }
-  lastMemberPushMs = Date.now();
-  lastMemberSig = sig;
-  pendingMember = null;
+  slot.lastPushMs = Date.now();
+  slot.lastSig = sig;
+  slot.pending = null;
   const payload: CloudMemberDoc = {
     ...data,
     userId: activeUid,
     updatedAtMs: Date.now(),
   };
   await setDoc(doc(db, 'parties', code, 'members', activeUid), payload).catch((err) => {
-    lastMemberSig = '';
-    console.error('Party member sync failed:', err);
+    const cur = partySyncSlots.get(code);
+    if (cur) cur.lastSig = '';
+    console.error(`Party member sync failed (${code}):`, err);
   });
 }
 
+async function flushAllPartyMembers() {
+  const codes = Array.from(partySyncSlots.keys());
+  await Promise.all(codes.map((c) => flushPartyMember(c)));
+}
+
 export function setActiveCloudPartyContext(code: string | null, username?: string) {
-  if (code !== activePartyCode) {
-    if (memberTimer) clearTimeout(memberTimer);
-    memberTimer = null;
-    pendingMember = null;
-    lastMemberSig = '';
-    activePartyCode = code;
-  }
+  activePartyCode = code;
   if (username) activeUsername = username;
 }
 
@@ -228,21 +254,22 @@ export function queuePartyMemberSync(
   joinedAtMs?: number
 ) {
   if (!activeUid || !code) return;
-  if (code !== activePartyCode) {
-    activePartyCode = code;
-    lastMemberSig = '';
-  }
+  const cleanCode = code.trim().toUpperCase();
+  if (!cleanCode || cleanCode === '__CREATING__') return;
+  const slot = getSyncSlot(cleanCode);
   const docData: CloudMemberDoc = {
     ...member,
     userId: activeUid,
     joinedAtMs: joinedAtMs ?? Date.now(),
     updatedAtMs: Date.now(),
   };
-  if (memberSignature(docData) === lastMemberSig) return;
-  pendingMember = { code, data: docData };
-  if (!memberTimer) {
-    const delay = Math.max(0, PARTY_SYNC_MS - (Date.now() - lastMemberPushMs));
-    memberTimer = setTimeout(flushPartyMember, delay);
+  if (memberSignature(docData) === slot.lastSig) return;
+  slot.pending = docData;
+  if (!slot.timer) {
+    const delay = Math.max(0, PARTY_SYNC_MS - (Date.now() - slot.lastPushMs));
+    slot.timer = setTimeout(() => {
+      flushPartyMember(cleanCode);
+    }, delay);
   }
 }
 
@@ -332,8 +359,9 @@ export async function createCloudParty(params: {
 
   activePartyCode = code;
   activeUsername = params.username;
-  lastMemberPushMs = now;
-  lastMemberSig = memberSignature(memberPayload);
+  const slot = getSyncSlot(code);
+  slot.lastPushMs = now;
+  slot.lastSig = memberSignature(memberPayload);
 
   const welcomeMsg = {
     senderUid: uid,
@@ -410,8 +438,9 @@ export async function joinCloudParty(params: {
 
   activePartyCode = code;
   activeUsername = params.username;
-  lastMemberPushMs = now;
-  lastMemberSig = memberSignature(memberPayload);
+  const slot = getSyncSlot(code);
+  slot.lastPushMs = now;
+  slot.lastSig = memberSignature(memberPayload);
 
   return {
     code,
@@ -474,11 +503,8 @@ export async function leaveCloudParty(
   const uid = activeUid;
   if (!uid || !code) return;
 
-  if (memberTimer) clearTimeout(memberTimer);
-  memberTimer = null;
-  pendingMember = null;
-  lastMemberSig = '';
-  activePartyCode = null;
+  clearSyncSlot(code);
+  if (activePartyCode === code) activePartyCode = null;
 
   const partyRef = doc(db, 'parties', code);
   const memberRef = doc(db, 'parties', code, 'members', uid);
@@ -661,22 +687,19 @@ export function subscribeToCloudParty(
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     flush();
-    flushPartyMember();
+    flushAllPartyMembers();
   }
 });
 
 window.addEventListener('pagehide', () => {
   flush();
-  flushPartyMember();
+  flushAllPartyMembers();
 });
 
 export async function cloudLogout() {
-  await flushPartyMember();
+  await flushAllPartyMembers();
   await flush();
-  if (memberTimer) clearTimeout(memberTimer);
-  memberTimer = null;
-  pendingMember = null;
-  lastMemberSig = '';
+  clearAllSyncSlots();
   activePartyCode = null;
   activeUid = null;
   latest = '';
@@ -696,4 +719,74 @@ export async function cloudDelete() {
   activePartyCode = null;
   await deleteDoc(doc(db, 'saves', user.uid));
   await deleteUser(user);
+}
+
+export interface UltraAnnouncement {
+  id: string;
+  userId: string;
+  username: string;
+  companyName: string;
+  rankLevel: number;
+  completedAtMs: number;
+}
+
+export async function publishUltraAnnouncement(params: {
+  username: string;
+  companyName: string;
+  rankLevel: number;
+}): Promise<UltraAnnouncement> {
+  const uid = activeUid;
+  if (!uid) throw new Error('Niet ingelogd.');
+  const safeUsername = (params.username || 'Kapitein').trim().slice(0, 30) || 'Kapitein';
+  const safeCompany =
+    (params.companyName || `${safeUsername} Rederij`).trim().slice(0, 50) || 'Rederij';
+  const safeRank = Math.max(1000, Math.floor(params.rankLevel || 1000));
+  const payload = {
+    userId: uid,
+    username: safeUsername,
+    companyName: safeCompany,
+    rankLevel: safeRank,
+    completedAtMs: Date.now(),
+  };
+  await setDoc(doc(db, 'ultraAnnouncements', uid), payload);
+  return { id: uid, ...payload };
+}
+
+export function subscribeToUltraAnnouncements(
+  onUpdate: (items: UltraAnnouncement[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'ultraAnnouncements'),
+    orderBy('completedAtMs', 'desc'),
+    limit(20)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: UltraAnnouncement[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (
+          typeof d.userId === 'string' &&
+          typeof d.username === 'string' &&
+          typeof d.companyName === 'string' &&
+          typeof d.completedAtMs === 'number'
+        ) {
+          items.push({
+            id: docSnap.id,
+            userId: d.userId,
+            username: d.username,
+            companyName: d.companyName,
+            rankLevel: typeof d.rankLevel === 'number' ? Math.floor(d.rankLevel) : 1000,
+            completedAtMs: d.completedAtMs,
+          });
+        }
+      });
+      onUpdate(items);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
 }

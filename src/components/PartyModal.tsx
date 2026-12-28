@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Crown, LogOut, Send, Users, X } from 'lucide-react';
+import { Check, Copy, Crown, Globe, LogOut, Plus, Send, Users, X } from 'lucide-react';
 import {
   formatEur,
   PartyFullState,
@@ -8,9 +8,12 @@ import {
 } from '../shared/maritime';
 import {
   enterCloudPartyLocal,
-  getLocalUserMemberSummary,
+  getLocalJoinedParties,
+  getLocalPartyCandidateSummary,
+  type JoinedCloudPartyEntry,
   leaveCloudPartyLocal,
   localGameAction,
+  switchActiveCloudContextLocal,
 } from '../lib/localBackend';
 import {
   createCloudParty,
@@ -27,12 +30,15 @@ interface PartyModalProps {
   currentUserId: string;
   currentUsername: string;
   party: PartyFullState | null;
+  activePartyCode?: string | null;
+  joinedParties?: JoinedCloudPartyEntry[];
   isLocalMode?: boolean;
   onClose: () => void;
   onPartyUpdated: (data: {
     company: any;
     party: PartyFullState | null;
     activePartyCode?: string | null;
+    joinedParties?: JoinedCloudPartyEntry[];
   }) => void;
 }
 
@@ -41,6 +47,8 @@ export function PartyModal({
   currentUserId,
   currentUsername,
   party,
+  activePartyCode = null,
+  joinedParties = [],
   isLocalMode = false,
   onClose,
   onPartyUpdated,
@@ -54,6 +62,15 @@ export function PartyModal({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(false);
+
+  const effectiveActiveCode = activePartyCode ?? party?.code ?? null;
+  const visibleJoinedParties = useCloud
+    ? joinedParties.length > 0
+      ? joinedParties
+      : getLocalJoinedParties(currentUserId)
+    : [];
+  const joinedCodeSet = new Set(visibleJoinedParties.map((p) => p.code));
 
   const authHeaders = {
     'Content-Type': 'application/json',
@@ -87,10 +104,27 @@ export function PartyModal({
   };
 
   useEffect(() => {
-    if (!party) {
+    if (!party || showAddForm) {
       fetchParties();
     }
-  }, [party, useCloud]);
+  }, [party, showAddForm, useCloud]);
+
+  const handleSwitchContext = (targetCode: string | null) => {
+    if (!useCloud) return;
+    setError(null);
+    const switched = switchActiveCloudContextLocal(currentUserId, targetCode);
+    if (!switched) {
+      setError('Kan niet wisselen naar deze party.');
+      return;
+    }
+    setShowAddForm(false);
+    onPartyUpdated({
+      company: switched.company,
+      party: switched.activePartyCode && party?.code === switched.activePartyCode ? party : null,
+      activePartyCode: switched.activePartyCode,
+      joinedParties: switched.joinedParties,
+    });
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,35 +132,37 @@ export function PartyModal({
     setBusy(true);
     try {
       if (useCloud) {
-        let backedUpCompany = false;
         try {
-          const tempCode = '__CREATING__';
-          const freshCompany = enterCloudPartyLocal(currentUserId, tempCode, partyMode);
-          backedUpCompany = true;
           const created = await createCloudParty({
             name: partyName,
             mode: partyMode,
             username: currentUsername,
             buildMember: (color) => {
-              const summary = getLocalUserMemberSummary(currentUserId, color);
+              const summary = getLocalPartyCandidateSummary(
+                currentUserId,
+                partyMode,
+                color
+              );
               if (!summary) throw new Error('Kan spelerprofiel niet opbouwen.');
               return summary;
             },
           });
-          // Replace temporary code with actual generated Firestore code
-          const updatedCompany = enterCloudPartyLocal(currentUserId, created.code, partyMode);
+          const updatedCompany = enterCloudPartyLocal(
+            currentUserId,
+            created.code,
+            partyMode,
+            created.createdAtMs || Date.now(),
+            created.name
+          );
+          setPartyName('');
+          setShowAddForm(false);
           onPartyUpdated({
-            company: updatedCompany || freshCompany,
+            company: updatedCompany,
             party: created,
             activePartyCode: created.code,
+            joinedParties: getLocalJoinedParties(currentUserId),
           });
         } catch (err: any) {
-          if (backedUpCompany) {
-            const restored = leaveCloudPartyLocal(currentUserId);
-            if (restored) {
-              onPartyUpdated({ company: restored, party: null, activePartyCode: null });
-            }
-          }
           setError(err?.message || 'Party aanmaken mislukt.');
         }
         return;
@@ -163,32 +199,45 @@ export function PartyModal({
     try {
       const code = codeToJoin.trim().toUpperCase();
       if (useCloud) {
-        let joinedCompany: any = null;
-        let touchedLocal = false;
+        if (joinedCodeSet.has(code)) {
+          handleSwitchContext(code);
+          return;
+        }
         try {
+          let resolvedMode: PartyMode = 'fresh_start';
+          let resolvedJoinedAtMs = Date.now();
           const joined = await joinCloudParty({
             code,
             username: currentUsername,
             prepareMember: (mode, color, joinedAtMs) => {
-              joinedCompany = enterCloudPartyLocal(currentUserId, code, mode, joinedAtMs);
-              touchedLocal = true;
-              const summary = getLocalUserMemberSummary(currentUserId, color);
+              resolvedMode = mode;
+              resolvedJoinedAtMs = joinedAtMs;
+              const summary = getLocalPartyCandidateSummary(
+                currentUserId,
+                mode,
+                color,
+                code
+              );
               if (!summary) throw new Error('Kan spelerprofiel niet opbouwen.');
               return summary;
             },
           });
+          const joinedCompany = enterCloudPartyLocal(
+            currentUserId,
+            joined.code,
+            resolvedMode,
+            resolvedJoinedAtMs,
+            joined.name
+          );
+          setJoinCode('');
+          setShowAddForm(false);
           onPartyUpdated({
             company: joinedCompany,
             party: joined,
             activePartyCode: joined.code,
+            joinedParties: getLocalJoinedParties(currentUserId),
           });
         } catch (err: any) {
-          if (touchedLocal) {
-            const restored = leaveCloudPartyLocal(currentUserId);
-            if (restored) {
-              onPartyUpdated({ company: restored, party: null, activePartyCode: null });
-            }
-          }
           setError(err?.message || 'Kan party niet joinen.');
         }
         return;
@@ -249,18 +298,21 @@ export function PartyModal({
     }
   };
 
-  const handleLeave = async () => {
+  const handleLeave = async (codeOverride?: string) => {
     setError(null);
     setBusy(true);
     try {
-      if (useCloud && party) {
+      const targetCode = codeOverride || party?.code;
+      if (useCloud && targetCode) {
         try {
-          await leaveCloudParty(party.code, currentUsername);
-          const restoredCompany = leaveCloudPartyLocal(currentUserId);
+          await leaveCloudParty(targetCode, currentUsername);
+          const updatedCompany = leaveCloudPartyLocal(currentUserId, targetCode);
+          const leavingActive = effectiveActiveCode === targetCode;
           onPartyUpdated({
-            company: restoredCompany,
-            party: null,
-            activePartyCode: null,
+            company: updatedCompany,
+            party: leavingActive ? null : party,
+            activePartyCode: leavingActive ? null : effectiveActiveCode,
+            joinedParties: getLocalJoinedParties(currentUserId),
           });
         } catch (err: any) {
           setError(err?.message || 'Kon party niet verlaten.');
@@ -349,7 +401,129 @@ export function PartyModal({
             </div>
           )}
 
-          {!party ? (
+          {useCloud && visibleJoinedParties.length > 0 && (
+            <div className="p-4 rounded-2xl bg-gradient-to-br from-sky-50 via-white to-violet-50 dark:from-[#0c1d31] dark:via-[#0b1828] dark:to-[#151833] border-2 border-sky-200 dark:border-sky-800/70 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    Waar speel je nu?
+                  </h3>
+                  <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-0.5">
+                    Singleplayer en alle party&apos;s met &ldquo;Eigen vloot&rdquo; blijven automatisch live gesynchroniseerd.
+                  </p>
+                </div>
+                {party && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddForm((prev) => !prev)}
+                    className="px-3 py-1.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{showAddForm ? 'Terug naar party' : 'Nieuwe party / Joinen'}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {/* Singleplayer card */}
+                <div
+                  className={`p-3 rounded-xl border-2 flex items-center justify-between gap-2 transition-colors ${
+                    !effectiveActiveCode
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-400 dark:border-emerald-600'
+                      : 'bg-white dark:bg-[#09131d] border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
+                      <Globe className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span className="truncate">Singleplayer</span>
+                    </div>
+                    <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                      Eigen vloot · Gesynced
+                    </div>
+                  </div>
+                  {!effectiveActiveCode ? (
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500 text-white text-[10px] font-extrabold flex items-center gap-1 shrink-0">
+                      <Check className="w-3 h-3" />
+                      Actief
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleSwitchContext(null)}
+                      className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-white text-[11px] font-extrabold cursor-pointer shrink-0"
+                    >
+                      Spelen
+                    </button>
+                  )}
+                </div>
+
+                {/* Joined parties cards */}
+                {visibleJoinedParties.map((jp) => {
+                  const isActive = effectiveActiveCode === jp.code;
+                  const isKeepFleet = jp.mode === 'keep_fleet';
+                  return (
+                    <div
+                      key={jp.code}
+                      className={`p-3 rounded-xl border-2 flex items-center justify-between gap-2 transition-colors ${
+                        isActive
+                          ? 'bg-pink-50 dark:bg-pink-950/35 border-pink-400 dark:border-pink-600'
+                          : 'bg-white dark:bg-[#09131d] border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-white">
+                          <span className="truncate">{jp.name}</span>
+                          <span className="font-mono text-[10px] text-amber-600 dark:text-amber-400 shrink-0">
+                            {jp.code}
+                          </span>
+                        </div>
+                        <div
+                          className={`text-[10px] font-semibold mt-0.5 ${
+                            isKeepFleet
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : 'text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {isKeepFleet ? 'Eigen vloot · Gesynced' : 'Eigen start · Los'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isActive ? (
+                          <span className="px-2 py-1 rounded-lg bg-pink-500 text-white text-[10px] font-extrabold flex items-center gap-1">
+                            <Check className="w-3 h-3" />
+                            Actief
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleSwitchContext(jp.code)}
+                            className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-white text-[11px] font-extrabold cursor-pointer"
+                          >
+                            Spelen
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleLeave(jp.code)}
+                          title="Party verlaten"
+                          aria-label={`${jp.name} verlaten`}
+                          className="p-1 rounded-lg bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/60 dark:hover:bg-rose-900 text-rose-700 dark:text-rose-300 cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {!party || showAddForm ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* Create Party (Host) */}
               <form
@@ -495,10 +669,18 @@ export function PartyModal({
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => handleJoin(op.code)}
-                              className="px-3 py-1.5 bg-slate-200 hover:bg-amber-500 hover:text-slate-950 dark:bg-slate-800 text-slate-800 dark:text-white text-xs font-semibold rounded-md transition-colors cursor-pointer"
+                              onClick={() =>
+                                joinedCodeSet.has(op.code)
+                                  ? handleSwitchContext(op.code)
+                                  : handleJoin(op.code)
+                              }
+                              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                                joinedCodeSet.has(op.code)
+                                  ? 'bg-emerald-500 hover:bg-emerald-400 text-white'
+                                  : 'bg-slate-200 hover:bg-amber-500 hover:text-slate-950 dark:bg-slate-800 text-slate-800 dark:text-white'
+                              }`}
                             >
-                              Deelnemen
+                              {joinedCodeSet.has(op.code) ? 'Openen' : 'Deelnemen'}
                             </button>
                           </div>
                         ))}
@@ -570,7 +752,7 @@ export function PartyModal({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={handleLeave}
+                    onClick={() => handleLeave(party.code)}
                     className="px-3.5 py-2 bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/70 dark:hover:bg-rose-900 border border-rose-300 dark:border-rose-700/60 text-rose-800 dark:text-rose-200 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />

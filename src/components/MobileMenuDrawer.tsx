@@ -29,6 +29,7 @@ import { getRankProgress } from '../shared/ranks';
 interface MobileMenuDrawerProps {
   company: CompanyState;
   party: PartyFullState | null;
+  joinedPartyCount?: number;
   theme: 'light' | 'dark';
   achievementsUnlocked: number;
   achievementsTotal: number;
@@ -52,6 +53,7 @@ interface MobileMenuDrawerProps {
 export function MobileMenuDrawer({
   company,
   party,
+  joinedPartyCount = 0,
   theme,
   achievementsUnlocked,
   achievementsTotal,
@@ -328,7 +330,11 @@ export function MobileMenuDrawer({
               >
                 <Users className="w-5 h-5" />
                 <span className="text-[11px] font-extrabold truncate max-w-full">
-                  {party ? party.code : 'Party'}
+                  {party
+                    ? party.code
+                    : joinedPartyCount > 0
+                      ? `Party (${joinedPartyCount})`
+                      : 'Party'}
                 </span>
               </button>
 

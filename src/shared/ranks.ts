@@ -1,6 +1,6 @@
 import type { CompanyState, ShipClassId } from './maritime';
 
-export const MAX_RANK_LEVEL = 999;
+export const MAX_RANK_LEVEL = 1000;
 
 export type RankUnlockKey =
   | 'handimax'
@@ -74,7 +74,8 @@ function getTitleAndColorForLevel(level: number): { title: string; badgeColor: s
   if (level < 600) return { title: 'Zeevaartskeizer', badgeColor: '#CA8A04' };
   if (level < 800) return { title: 'Wereldzee-Legende', badgeColor: '#059669' };
   if (level < MAX_RANK_LEVEL) return { title: 'Onsterfelijke Admiraal', badgeColor: '#0284C7' };
-  return { title: 'Legende der Zeven Zeeën', badgeColor: '#E11D48' };
+  if (level === MAX_RANK_LEVEL) return { title: 'Legende der Zeven Zeeën', badgeColor: '#E11D48' };
+  return { title: `Eeuwige Admiraal`, badgeColor: '#D97706' };
 }
 
 export function getRankMilestoneTier(level: number): RankDef['milestoneTier'] {
@@ -86,6 +87,8 @@ export function getRankMilestoneTier(level: number): RankDef['milestoneTier'] {
 
 export function getRankCashBonus(level: number): number {
   if (level <= 1) return 0;
+  // Ranks above MAX_RANK_LEVEL (1000) are endless prestige ranks with no cash reward
+  if (level > MAX_RANK_LEVEL) return 0;
   if (level <= 7) {
     return level * 15_000;
   }
@@ -97,7 +100,7 @@ export function getRankCashBonus(level: number): number {
   return Math.round(base);
 }
 
-// Precompute cumulative min XP for Ranks 1..999 once at module load
+// Precompute cumulative min XP for Ranks 1..1000 once at module load
 const RANK_MIN_XP: number[] = new Array(MAX_RANK_LEVEL + 1).fill(0);
 for (let lvl = 1; lvl <= MAX_RANK_LEVEL; lvl++) {
   if (lvl in CORE_MIN_XP) {
@@ -109,13 +112,27 @@ for (let lvl = 1; lvl <= MAX_RANK_LEVEL; lvl++) {
   }
 }
 
+// Constant XP step per prestige rank above 1000 (keeps endless leveling fast & predictable)
+const PRESTIGE_RANK_STEP_XP = Math.max(
+  1,
+  RANK_MIN_XP[MAX_RANK_LEVEL] - RANK_MIN_XP[MAX_RANK_LEVEL - 1]
+);
+
+export function getMinXpForLevel(level: number): number {
+  const safeLvl = Math.max(1, Math.floor(level || 1));
+  if (safeLvl <= MAX_RANK_LEVEL) {
+    return RANK_MIN_XP[safeLvl];
+  }
+  return RANK_MIN_XP[MAX_RANK_LEVEL] + (safeLvl - MAX_RANK_LEVEL) * PRESTIGE_RANK_STEP_XP;
+}
+
 export function getRankByLevel(level: number): RankDef {
-  const safeLvl = Math.max(1, Math.min(MAX_RANK_LEVEL, Math.floor(level || 1)));
+  const safeLvl = Math.max(1, Math.floor(level || 1));
   const { title, badgeColor } = getTitleAndColorForLevel(safeLvl);
   return {
     level: safeLvl,
     title,
-    minXp: RANK_MIN_XP[safeLvl],
+    minXp: getMinXpForLevel(safeLvl),
     badgeColor,
     unlocks: CORE_UNLOCKS[safeLvl] ?? [],
     cashBonus: getRankCashBonus(safeLvl),
@@ -149,8 +166,14 @@ export function getShipClassUnlockKey(classId: ShipClassId): RankUnlockKey | nul
 
 export function getRankForXp(xp: number): RankDef {
   const safeXp = Math.max(0, Math.floor(Number.isFinite(xp) ? xp : 0));
+  if (safeXp >= RANK_MIN_XP[MAX_RANK_LEVEL]) {
+    const extraLevels = Math.floor(
+      (safeXp - RANK_MIN_XP[MAX_RANK_LEVEL]) / PRESTIGE_RANK_STEP_XP
+    );
+    return getRankByLevel(MAX_RANK_LEVEL + extraLevels);
+  }
   let lo = 1;
-  let hi = MAX_RANK_LEVEL;
+  let hi = MAX_RANK_LEVEL - 1;
   let best = 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
@@ -164,9 +187,8 @@ export function getRankForXp(xp: number): RankDef {
   return getRankByLevel(best);
 }
 
-export function getNextRank(xp: number): RankDef | null {
+export function getNextRank(xp: number): RankDef {
   const current = getRankForXp(xp);
-  if (current.level >= MAX_RANK_LEVEL) return null;
   return getRankByLevel(current.level + 1);
 }
 

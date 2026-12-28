@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ChevronUp,
   Coins,
+  Crown,
   Gift,
   Lock,
   Search,
@@ -21,8 +22,12 @@ import {
   type AchievementDef,
   type AchievementRarity,
   ACHIEVEMENTS,
+  getAchievementProgressValue,
   getAchievementSummary,
+  isAchievementUnlocked,
+  ULTRA_ACHIEVEMENT,
 } from '../shared/achievements';
+import { MAX_RANK_LEVEL } from '../shared/ranks';
 
 interface AchievementsModalProps {
   company: CompanyState;
@@ -64,6 +69,11 @@ const RARITY_STYLES: Record<
     border: 'border-fuchsia-300 dark:border-fuchsia-700/70',
     bar: 'bg-fuchsia-500',
   },
+  ultra: {
+    badge: 'bg-gradient-to-r from-amber-300 via-yellow-200 to-fuchsia-300 text-slate-950 border-amber-500',
+    border: 'border-amber-400 dark:border-amber-500',
+    bar: 'bg-gradient-to-r from-amber-400 via-pink-500 to-violet-500',
+  },
 };
 
 function formatMetricValue(def: AchievementDef, value: number): string {
@@ -95,18 +105,19 @@ export function AchievementsModal({
     for (const a of ACHIEVEMENTS) {
       const entry = counts.get(a.category) || { total: 0, unlocked: 0 };
       entry.total += 1;
-      if (summary.metrics[a.metric] >= a.target) entry.unlocked += 1;
+      if (isAchievementUnlocked(a, company, summary)) {
+        entry.unlocked += 1;
+      }
       counts.set(a.category, entry);
     }
     return counts;
-  }, [summary.metrics]);
+  }, [company, summary]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = ACHIEVEMENTS.filter((a) => {
       if (categoryFilter !== 'all' && a.category !== categoryFilter) return false;
-      const val = summary.metrics[a.metric];
-      const unlocked = val >= a.target;
+      const unlocked = isAchievementUnlocked(a, company, summary);
       const claimed = summary.claimedSet.has(a.id);
 
       if (statusFilter === 'claimable' && !(unlocked && !claimed)) return false;
@@ -123,17 +134,17 @@ export function AchievementsModal({
     // Show claimable achievements first when viewing 'all'
     if (statusFilter === 'all') {
       list.sort((a, b) => {
-        const aUnl = summary.metrics[a.metric] >= a.target;
-        const bUnl = summary.metrics[b.metric] >= b.target;
+        const aUnl = isAchievementUnlocked(a, company, summary);
+        const bUnl = isAchievementUnlocked(b, company, summary);
         const aClaim = summary.claimedSet.has(a.id);
         const bClaim = summary.claimedSet.has(b.id);
-        const aScore = aUnl && !aClaim ? 0 : !aUnl ? 1 : 2;
-        const bScore = bUnl && !bClaim ? 0 : !bUnl ? 1 : 2;
+        const aScore = a.isUltra ? -1 : aUnl && !aClaim ? 0 : !aUnl ? 1 : 2;
+        const bScore = b.isUltra ? -1 : bUnl && !bClaim ? 0 : !bUnl ? 1 : 2;
         return aScore - bScore;
       });
     }
     return list;
-  }, [categoryFilter, searchQuery, statusFilter, summary]);
+  }, [categoryFilter, company, searchQuery, statusFilter, summary]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -221,7 +232,9 @@ export function AchievementsModal({
                 <span>
                   {claimingAll
                     ? 'Claimen...'
-                    : `Alles claimen (${summary.claimableCount}) · +${formatEur(summary.claimableCash)}`}
+                    : summary.claimableCash > 0
+                      ? `Alles claimen (${summary.claimableCount}) · +${formatEur(summary.claimableCash)}`
+                      : `Alles claimen (${summary.claimableCount})`}
                 </span>
               </button>
             )}
@@ -296,15 +309,126 @@ export function AchievementsModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5">
+          {categoryFilter === 'all' && !searchQuery.trim() && statusFilter === 'all' && safePage === 0 && (() => {
+            const ultraVal = summary.metrics[ULTRA_ACHIEVEMENT.metric];
+            const ultraClaimed = summary.claimedSet.has(ULTRA_ACHIEVEMENT.id);
+            const ultraPct = Math.max(
+              0,
+              Math.min(100, Math.round((ultraVal / Math.max(1, ULTRA_ACHIEVEMENT.target)) * 100))
+            );
+            return (
+              <div className="p-4 rounded-2xl border-2 border-amber-400 dark:border-amber-500 bg-gradient-to-br from-amber-100/90 via-yellow-50 to-fuchsia-100/80 dark:from-amber-950/50 dark:via-[#14233b] dark:to-fuchsia-950/40 shadow-md space-y-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 via-yellow-300 to-fuchsia-400 border-b-4 border-amber-600 flex items-center justify-center shrink-0 text-slate-950 shadow-sm">
+                      <Crown className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm sm:text-base font-extrabold text-sky-950 dark:text-white">
+                          {ULTRA_ACHIEVEMENT.title}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-gradient-to-r from-amber-400 to-fuchsia-400 text-slate-950 text-[10px] font-extrabold border border-amber-600/50">
+                          ULTRA-PRESTATIE
+                        </span>
+                      </div>
+                      <p className="text-[11.5px] font-bold text-slate-700 dark:text-sky-200 mt-0.5">
+                        {ULTRA_ACHIEVEMENT.description}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="shrink-0">
+                    {ultraClaimed ? (
+                      <CheckCircle2 className="w-6 h-6 text-emerald-500" />
+                    ) : summary.ultraUnlocked ? (
+                      <Sparkles className="w-6 h-6 text-amber-500" />
+                    ) : (
+                      <Lock className="w-5 h-5 text-amber-700/70 dark:text-amber-300/70" />
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-extrabold">
+                  <div className={`px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 ${
+                    summary.hasMaxRankForUltra
+                      ? 'bg-emerald-100/90 dark:bg-emerald-950/60 border-emerald-400 text-emerald-950 dark:text-emerald-200'
+                      : 'bg-white/80 dark:bg-[#0b1929]/80 border-amber-300 dark:border-amber-700/70 text-slate-800 dark:text-sky-100'
+                  }`}>
+                    <span>Rang {MAX_RANK_LEVEL}+ bereikt</span>
+                    <span className="tabular-nums">
+                      {summary.metrics.rankLevel} / {MAX_RANK_LEVEL}
+                    </span>
+                  </div>
+                  <div className={`px-3 py-1.5 rounded-xl border flex items-center justify-between gap-2 ${
+                    summary.regularUnlockedCount >= summary.regularTotal
+                      ? 'bg-emerald-100/90 dark:bg-emerald-950/60 border-emerald-400 text-emerald-950 dark:text-emerald-200'
+                      : 'bg-white/80 dark:bg-[#0b1929]/80 border-amber-300 dark:border-amber-700/70 text-slate-800 dark:text-sky-100'
+                  }`}>
+                    <span>Alle andere prestaties</span>
+                    <span className="tabular-nums">
+                      {summary.regularUnlockedCount} / {summary.regularTotal}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="h-2.5 rounded-full bg-white/80 dark:bg-slate-800 overflow-hidden border border-amber-300/80 dark:border-amber-700/60">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-amber-400 via-pink-500 to-violet-500 transition-all duration-300"
+                      style={{ width: `${ultraPct}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-extrabold">
+                    <span className="text-amber-900 dark:text-amber-200">
+                      Beloning: Spel uitgespeeld · Eretitel (geen geldbonus)
+                    </span>
+                    {ultraClaimed ? (
+                      <span className="text-emerald-600 dark:text-emerald-400">Uitgespeeld ✓</span>
+                    ) : summary.ultraUnlocked ? (
+                      <button
+                        type="button"
+                        disabled={busyId === ULTRA_ACHIEVEMENT.id || claimingAll}
+                        onClick={() => handleClaim(ULTRA_ACHIEVEMENT.id)}
+                        className="playful-btn px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 border-b-2 border-amber-600 text-slate-950 text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        {busyId === ULTRA_ACHIEVEMENT.id ? '...' : 'Ultra claimen!'}
+                      </button>
+                    ) : (
+                      <span className="tabular-nums text-slate-600 dark:text-sky-300">{ultraPct}%</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {pageItems.length === 0 ? (
             <div className="py-12 text-center text-sm font-bold text-slate-500 dark:text-sky-300">
               Geen prestaties gevonden voor dit filter.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-              {pageItems.map((ach) => {
-                const val = summary.metrics[ach.metric];
-                const unlocked = val >= ach.target;
+              {pageItems
+                .filter((ach) => {
+                  if (
+                    ach.isUltra &&
+                    categoryFilter === 'all' &&
+                    !searchQuery.trim() &&
+                    statusFilter === 'all' &&
+                    safePage === 0
+                  ) {
+                    return false;
+                  }
+                  return true;
+                })
+                .map((ach) => {
+                const val = getAchievementProgressValue(
+                  ach,
+                  company,
+                  summary.metrics,
+                  summary.visitedPortsSet
+                );
+                const unlocked = isAchievementUnlocked(ach, company, summary);
                 const claimed = summary.claimedSet.has(ach.id);
                 const pct = Math.max(0, Math.min(100, Math.round((val / Math.max(1, ach.target)) * 100)));
                 const rs = RARITY_STYLES[ach.rarity];
@@ -362,12 +486,21 @@ export function AchievementsModal({
                     {/* Footer: Rewards & Claim */}
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <div className="flex items-center gap-1.5 flex-wrap text-[10.5px] font-extrabold tabular-nums">
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-emerald-100/80 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200">
-                          <Coins className="w-3 h-3" />+{formatEur(ach.cashReward)}
-                        </span>
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-amber-100/80 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200">
-                          +{ach.xpReward.toLocaleString('nl-NL')} XP
-                        </span>
+                        {ach.isUltra ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100/90 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200">
+                            <Crown className="w-3 h-3" />
+                            Spel uitgespeeld · Eretitel
+                          </span>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-emerald-100/80 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200">
+                              <Coins className="w-3 h-3" />+{formatEur(ach.cashReward)}
+                            </span>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-amber-100/80 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200">
+                              +{ach.xpReward.toLocaleString('nl-NL')} XP
+                            </span>
+                          </>
+                        )}
                       </div>
 
                       {claimed ? (

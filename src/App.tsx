@@ -95,6 +95,9 @@ const SettingsModal = lazy(() =>
 const TutorialModal = lazy(() =>
   import('./components/TutorialModal').then((m) => ({ default: m.TutorialModal }))
 );
+const UltraAnnouncementModal = lazy(() =>
+  import('./components/UltraAnnouncementModal').then((m) => ({ default: m.UltraAnnouncementModal }))
+);
 import {
   loadMapLabelSettings,
   type MapLabelSettings,
@@ -102,22 +105,27 @@ import {
 } from './shared/mapLabels';
 import { getGameDayNumber } from './shared/dailyMarket';
 import { getRankProgress } from './shared/ranks';
-import { getAchievementSummary } from './shared/achievements';
+import { getAchievementSummary, ULTRA_ACHIEVEMENT_ID } from './shared/achievements';
 import {
-  getLocalUserJoinedAt,
-  getLocalUserMemberSummary,
+  getLocalJoinedParties,
+  getLocalMultiPartySyncPayloads,
+  type JoinedCloudPartyEntry,
   leaveCloudPartyLocal,
   localDeleteAccount,
   localGameAction,
   localLogout,
   restoreCloudSessionUser,
   tickLocalSimulation,
+  updateLocalJoinedPartyMeta,
 } from './lib/localBackend';
 import {
   cloudRestoreSession,
   isSyncing,
+  publishUltraAnnouncement,
   queuePartyMemberSync,
   subscribeToCloudParty,
+  subscribeToUltraAnnouncements,
+  type UltraAnnouncement,
 } from './lib/cloud';
 
 type SidebarTab = 'route' | 'routes' | 'fleet' | 'logs';
@@ -225,7 +233,11 @@ export default function App() {
   const [company, setCompany] = useState<CompanyState | null>(null);
   const [party, setParty] = useState<PartyFullState | null>(null);
   const [activePartyCode, setActivePartyCode] = useState<string | null>(null);
-  const myMemberColorRef = useRef<string>('#F59E0B');
+  const [joinedParties, setJoinedParties] = useState<JoinedCloudPartyEntry[]>([]);
+  const [ultraAnnouncements, setUltraAnnouncements] = useState<UltraAnnouncement[]>([]);
+  const [ultraBroadcastBusy, setUltraBroadcastBusy] = useState(false);
+  const [ultraBroadcastError, setUltraBroadcastError] = useState<string | null>(null);
+  const memberColorsRef = useRef<Record<string, string>>({});
   const activePartyCodeRef = useRef<string | null>(null);
   activePartyCodeRef.current = activePartyCode;
   const [portMarkets, setPortMarkets] = useState<PortMarket[]>([]);
@@ -330,6 +342,9 @@ export default function App() {
             setCompany(restored.company);
             setParty(restored.party || null);
             setActivePartyCode(restored.activePartyCode ?? null);
+            setJoinedParties(
+              (restored as any).joinedParties || getLocalJoinedParties(restored.user.id)
+            );
             setPortMarkets(restored.portMarkets || []);
             return;
           }
@@ -482,14 +497,11 @@ export default function App() {
           setCompany({ ...res.company });
           if (!res.useCloudParty) {
             setParty(res.party);
-          } else if (activePartyCodeRef.current) {
-            const summary = getLocalUserMemberSummary(user.id, myMemberColorRef.current);
-            if (summary) {
-              queuePartyMemberSync(
-                activePartyCodeRef.current,
-                summary,
-                getLocalUserJoinedAt(user.id)
-              );
+          } else {
+            // Live-sync ALL joined parties simultaneously (keep_fleet parties share singleplayer fleet; fresh_start stay isolated)
+            const payloads = getLocalMultiPartySyncPayloads(user.id, memberColorsRef.current);
+            for (const item of payloads) {
+              queuePartyMemberSync(item.code, item.summary, item.joinedAtMs);
             }
           }
           setPortMarkets([...res.portMarkets]);
@@ -579,15 +591,43 @@ export default function App() {
       activePartyCode,
       (liveParty) => {
         if (!liveParty) {
-          const restored = leaveCloudPartyLocal(user.id);
+          const restored = leaveCloudPartyLocal(user.id, activePartyCode);
           if (restored) setCompany({ ...restored });
+          setJoinedParties(getLocalJoinedParties(user.id));
           setActivePartyCode(null);
           setParty(null);
           showError('De party bestaat niet meer. Je speelt weer verder in singleplayer.');
           return;
         }
         const me = liveParty.members.find((m) => m.userId === user.id);
-        if (me?.color) myMemberColorRef.current = me.color;
+        if (me?.color) {
+          memberColorsRef.current[liveParty.code] = me.color;
+        }
+        updateLocalJoinedPartyMeta(user.id, liveParty.code, {
+          name: liveParty.name,
+          color: me?.color,
+          mode: liveParty.mode,
+        });
+        setJoinedParties((prev) => {
+          const idx = prev.findIndex((p) => p.code === liveParty.code);
+          if (idx < 0) return getLocalJoinedParties(user.id);
+          const cur = prev[idx];
+          if (
+            cur.name === liveParty.name &&
+            cur.mode === liveParty.mode &&
+            cur.color === (me?.color ?? cur.color)
+          ) {
+            return prev;
+          }
+          const next = [...prev];
+          next[idx] = {
+            ...cur,
+            name: liveParty.name,
+            mode: liveParty.mode,
+            color: me?.color ?? cur.color,
+          };
+          return next;
+        });
         setParty(liveParty);
       },
       (err) => {
@@ -599,6 +639,25 @@ export default function App() {
       unsubscribe();
     };
   }, [user, isLocalMode, activePartyCode, showError]);
+
+  // Live Firestore subscription for one-time global Ultra-Achievement winner pop-ups
+  useEffect(() => {
+    if (!user || !isLocalMode || !isSyncing(user.id)) {
+      setUltraAnnouncements([]);
+      return;
+    }
+    const unsubscribe = subscribeToUltraAnnouncements(
+      (items) => {
+        setUltraAnnouncements(items);
+      },
+      () => {
+        // Silently ignore if Firestore rules for ultraAnnouncements are not deployed yet
+      }
+    );
+    return () => {
+      unsubscribe();
+    };
+  }, [user, isLocalMode]);
 
   const apiPost = useCallback(
     async (url: string, body: unknown) => {
@@ -942,6 +1001,10 @@ export default function App() {
           setCompany(payload.company);
           setParty(payload.party);
           setActivePartyCode((payload as any).activePartyCode ?? null);
+          setJoinedParties(
+            (payload as any).joinedParties ||
+              (payload.isLocalMode ? getLocalJoinedParties(payload.user.id) : [])
+          );
           setPortMarkets(payload.portMarkets || []);
         }}
       />
@@ -1108,7 +1171,13 @@ export default function App() {
             }`}
           >
             <Users className="w-4 h-4" />
-            <span>{party ? `Party · ${party.code}` : 'Party'}</span>
+            <span>
+              {party
+                ? `Party · ${party.code}`
+                : joinedParties.length > 0
+                  ? `Party (${joinedParties.length})`
+                  : 'Party'}
+            </span>
           </button>
           <button
             type="button"
@@ -1156,6 +1225,8 @@ export default function App() {
               setCompany(null);
               setParty(null);
               setActivePartyCode(null);
+              setJoinedParties([]);
+              memberColorsRef.current = {};
               resetUiStateToDefaults();
             }}
             className="playful-btn px-3.5 py-2 text-xs font-extrabold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border-b-4 border-rose-200 dark:border-rose-800 rounded-2xl flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
@@ -2083,6 +2154,7 @@ export default function App() {
           <MobileMenuDrawer
             company={company}
             party={party}
+            joinedPartyCount={joinedParties.length}
             theme={theme}
             achievementsUnlocked={ach.unlockedCount}
             achievementsTotal={ach.total}
@@ -2130,6 +2202,8 @@ export default function App() {
               setCompany(null);
               setParty(null);
               setActivePartyCode(null);
+              setJoinedParties([]);
+              memberColorsRef.current = {};
               resetUiStateToDefaults();
             }}
           />
@@ -2197,6 +2271,8 @@ export default function App() {
           currentUserId={user.id}
           currentUsername={user.username}
           party={party}
+          activePartyCode={activePartyCode}
+          joinedParties={joinedParties}
           isLocalMode={isLocalMode}
           onClose={() => setPartyModalOpen(false)}
           onPartyUpdated={(data) => {
@@ -2204,6 +2280,9 @@ export default function App() {
             setParty(data.party);
             if ('activePartyCode' in data) {
               setActivePartyCode(data.activePartyCode ?? null);
+            }
+            if ('joinedParties' in data && data.joinedParties) {
+              setJoinedParties(data.joinedParties);
             }
           }}
         />
@@ -2292,6 +2371,91 @@ export default function App() {
         />
       )}
 
+      {(() => {
+        const hasClaimedUltra = Boolean(
+          company.claimedAchievements?.includes(ULTRA_ACHIEVEMENT_ID)
+        );
+        const needsUltraChoice = hasClaimedUltra && !company.ultraAnnouncementChoiceMade;
+        if (needsUltraChoice) {
+          const rankLvl = getRankProgress(company.xp || 0).current.level;
+          return (
+            <UltraAnnouncementModal
+              mode="choice"
+              username={user.username}
+              companyName={company.companyName}
+              rankLevel={rankLvl}
+              busy={ultraBroadcastBusy}
+              error={ultraBroadcastError}
+              onBroadcast={async () => {
+                setUltraBroadcastError(null);
+                setUltraBroadcastBusy(true);
+                try {
+                  if (isLocalMode && isSyncing(user.id)) {
+                    await publishUltraAnnouncement({
+                      username: user.username,
+                      companyName: company.companyName,
+                      rankLevel: rankLvl,
+                    });
+                  }
+                  await apiPost('/api/game/ultra/choice', { broadcast: true });
+                } catch (err: any) {
+                  setUltraBroadcastError(
+                    err?.code === 'permission-denied'
+                      ? 'Kan aankondiging niet versturen (controleer of de nieuwe Firestore-regels live staan).'
+                      : err?.message || 'Versturen mislukt.'
+                  );
+                } finally {
+                  setUltraBroadcastBusy(false);
+                }
+              }}
+              onKeepPrivate={async () => {
+                setUltraBroadcastError(null);
+                setUltraBroadcastBusy(true);
+                try {
+                  await apiPost('/api/game/ultra/choice', { broadcast: false });
+                } finally {
+                  setUltraBroadcastBusy(false);
+                }
+              }}
+            />
+          );
+        }
+
+        const seenKey = `vrachtline_seen_ultra_${user.id}`;
+        let localSeen: string[] = [];
+        try {
+          const raw = localStorage.getItem(seenKey);
+          if (raw) localSeen = JSON.parse(raw);
+        } catch {
+          // ignore
+        }
+        const seenSet = new Set([
+          ...(company.seenUltraAnnouncementIds || []),
+          ...(Array.isArray(localSeen) ? localSeen : []),
+        ]);
+        const nextAnnouncement = ultraAnnouncements.find(
+          (a) => a.userId !== user.id && !seenSet.has(a.id)
+        );
+        if (!nextAnnouncement) return null;
+        return (
+          <UltraAnnouncementModal
+            mode="broadcast"
+            announcement={nextAnnouncement}
+            onDismiss={async () => {
+              try {
+                const updated = Array.from(new Set([...localSeen, nextAnnouncement.id])).slice(-100);
+                localStorage.setItem(seenKey, JSON.stringify(updated));
+              } catch {
+                // ignore
+              }
+              await apiPost('/api/game/ultra/seen', {
+                announcementId: nextAnnouncement.id,
+              });
+            }}
+          />
+        );
+      })()}
+
       {settingsOpen && (
         <SettingsModal
           settings={labelSettings}
@@ -2346,6 +2510,8 @@ export default function App() {
             setCompany(null);
             setParty(null);
             setActivePartyCode(null);
+            setJoinedParties([]);
+            memberColorsRef.current = {};
             setAuthInitialMode('register');
             setAuthNotice(
               'Je account is definitief verwijderd! Je kunt nu meteen een nieuw account aanmaken (ook met dezelfde gebruikersnaam en wachtwoord) om helemaal opnieuw te beginnen.'
