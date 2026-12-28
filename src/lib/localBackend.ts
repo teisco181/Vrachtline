@@ -194,10 +194,22 @@ const LEVEL_ORDER: Record<PortTier, number> = {
 function grantXp(company: CompanyState, amount: number) {
   const res = awardCompanyXp(company, amount);
   if (res.leveledUp) {
+    const bonusText =
+      res.totalCashBonus > 0
+        ? ` Beloning: +€${res.totalCashBonus.toLocaleString('nl-NL')}.`
+        : '';
+    const unlockText =
+      res.unlockedLabels.length > 0
+        ? ` Ontgrendeld: ${res.unlockedLabels.join(', ')}.`
+        : '';
+    const levelLabel =
+      res.newRank.level - res.previousRank.level > 1
+        ? `Rang ${res.previousRank.level} → Rang ${res.newRank.level}: ${res.newRank.title}`
+        : `Rang ${res.newRank.level}: ${res.newRank.title}`;
     appendLog(
       company,
       'event',
-      `Promotie! Je bent nu Rang ${res.newRank.level}: ${res.newRank.title} (${company.xp?.toLocaleString('nl-NL')} XP)!`
+      `Promotie! ${levelLabel} (${(company.xp || 0).toLocaleString('nl-NL')} XP)!${bonusText}${unlockText}`
     );
   }
 }
