@@ -23,6 +23,7 @@ import {
   Star,
   Sun,
   TrendingUp,
+  Trophy,
   Users,
   Wrench,
   X,
@@ -84,6 +85,9 @@ const FuelBoatsModal = lazy(() =>
 const RanksModal = lazy(() =>
   import('./components/RanksModal').then((m) => ({ default: m.RanksModal }))
 );
+const AchievementsModal = lazy(() =>
+  import('./components/AchievementsModal').then((m) => ({ default: m.AchievementsModal }))
+);
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
@@ -97,6 +101,7 @@ import {
 } from './shared/mapLabels';
 import { getGameDayNumber } from './shared/dailyMarket';
 import { getRankProgress } from './shared/ranks';
+import { getAchievementSummary } from './shared/achievements';
 import {
   getLocalUserJoinedAt,
   getLocalUserMemberSummary,
@@ -144,6 +149,7 @@ interface SavedUiState {
   contractsOpen: boolean;
   fuelBoatsOpen: boolean;
   ranksOpen: boolean;
+  achievementsOpen: boolean;
   settingsOpen: boolean;
   tutorialOpen: boolean;
 }
@@ -161,6 +167,7 @@ function loadSavedUiState(): SavedUiState {
     contractsOpen: false,
     fuelBoatsOpen: false,
     ranksOpen: false,
+    achievementsOpen: false,
     settingsOpen: false,
     tutorialOpen: false,
   };
@@ -196,6 +203,7 @@ function loadSavedUiState(): SavedUiState {
       contractsOpen: Boolean(parsed.contractsOpen),
       fuelBoatsOpen: Boolean(parsed.fuelBoatsOpen),
       ranksOpen: Boolean(parsed.ranksOpen),
+      achievementsOpen: Boolean(parsed.achievementsOpen),
       settingsOpen: Boolean(parsed.settingsOpen),
       tutorialOpen: Boolean(parsed.tutorialOpen),
     };
@@ -265,6 +273,7 @@ export default function App() {
   const [contractsOpen, setContractsOpen] = useState(initialUi.current.contractsOpen);
   const [fuelBoatsOpen, setFuelBoatsOpen] = useState(initialUi.current.fuelBoatsOpen);
   const [ranksOpen, setRanksOpen] = useState(initialUi.current.ranksOpen);
+  const [achievementsOpen, setAchievementsOpen] = useState(initialUi.current.achievementsOpen);
   const [settingsOpen, setSettingsOpen] = useState(initialUi.current.settingsOpen);
   const [tutorialOpen, setTutorialOpen] = useState(initialUi.current.tutorialOpen);
   const [renamingShipId, setRenamingShipId] = useState<string | null>(null);
@@ -397,6 +406,7 @@ export default function App() {
         contractsOpen,
         fuelBoatsOpen,
         ranksOpen,
+        achievementsOpen,
         settingsOpen,
         tutorialOpen,
       };
@@ -418,6 +428,7 @@ export default function App() {
     contractsOpen,
     fuelBoatsOpen,
     ranksOpen,
+    achievementsOpen,
     settingsOpen,
     tutorialOpen,
   ]);
@@ -432,6 +443,7 @@ export default function App() {
     setContractsOpen(false);
     setFuelBoatsOpen(false);
     setRanksOpen(false);
+    setAchievementsOpen(false);
     setSettingsOpen(false);
     setTutorialOpen(false);
   }, []);
@@ -907,6 +919,14 @@ export default function App() {
     await apiPost('/api/game/fuelboat/send', { boatId, targetShipId });
   };
 
+  const handleClaimAchievement = async (achievementId: string) => {
+    await apiPost('/api/game/achievements/claim', { achievementId });
+  };
+
+  const handleClaimAllAchievements = async () => {
+    await apiPost('/api/game/achievements/claim-all', {});
+  };
+
   if (authChecking) {
     return (
       <div className="min-h-screen w-full bg-[#f4f7fa] dark:bg-[#09131d] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
@@ -1150,6 +1170,22 @@ export default function App() {
           >
             <Ship className="w-4 h-4" />
             <span>Scheepswerf</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAchievementsOpen(true)}
+            className="playful-btn relative px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-fuchsia-400 hover:bg-fuchsia-300 text-slate-950 border-b-4 border-fuchsia-600 shadow-sm cursor-pointer"
+          >
+            <Trophy className="w-4 h-4" />
+            <span>Prestaties</span>
+            {(() => {
+              const claimable = getAchievementSummary(company).claimableCount;
+              return claimable > 0 ? (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-emerald-500 text-white text-[10px] font-extrabold tabular-nums shadow-xs">
+                  {claimable}
+                </span>
+              ) : null;
+            })()}
           </button>
           <button
             type="button"
@@ -2219,6 +2255,15 @@ export default function App() {
 
       {ranksOpen && (
         <RanksModal xp={company.xp || 0} onClose={() => setRanksOpen(false)} />
+      )}
+
+      {achievementsOpen && (
+        <AchievementsModal
+          company={company}
+          onClaim={handleClaimAchievement}
+          onClaimAll={handleClaimAllAchievements}
+          onClose={() => setAchievementsOpen(false)}
+        />
       )}
 
       {settingsOpen && (

@@ -325,6 +325,10 @@ export interface CompanyState {
   nextContractAtMs?: number | null; // tijdstip voor volgende contract (null = gepauzeerd bij 3)
   fuelBoats?: FuelBoat[]; // eigen fuelboten/tankboten bij eigen fuel stations (opgeslagen in saves/{uid})
   xp?: number; // ervaringspunten voor rangen en ontgrendelingen
+  claimedAchievements?: string[]; // IDs van geclaimde prestaties
+  contractsCompleted?: number; // totaal aantal voltooide contracten
+  fuelBoatRefuels?: number; // totaal aantal bijtank-missies op zee
+  totalDistanceNm?: number; // totaal afgelegde zeemijlen
   lastTickMs: number;
 }
 

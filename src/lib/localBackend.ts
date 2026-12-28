@@ -144,6 +144,11 @@ import {
   releaseContractsForShip,
   syncCompanyContracts,
 } from '../shared/contracts';
+import {
+  ACHIEVEMENT_MAP,
+  ACHIEVEMENTS,
+  computeAchievementMetrics,
+} from '../shared/achievements';
 
 const STORAGE_KEY = 'vrachtline_static_store_v1';
 
@@ -263,6 +268,16 @@ function normalizeLocalCompany(company: CompanyState): CompanyState {
   } else {
     company.xp = Math.floor(company.xp);
   }
+  if (!Array.isArray(company.claimedAchievements)) {
+    company.claimedAchievements = [];
+  } else {
+    company.claimedAchievements = company.claimedAchievements.filter(
+      (id) => typeof id === 'string' && id in ACHIEVEMENT_MAP
+    );
+  }
+  company.contractsCompleted = Math.max(0, Math.floor(company.contractsCompleted || 0));
+  company.fuelBoatRefuels = Math.max(0, Math.floor(company.fuelBoatRefuels || 0));
+  company.totalDistanceNm = Math.max(0, Math.round(company.totalDistanceNm || 0));
   for (const pid of Object.keys(company.ports)) {
     if (!getPortById(pid, company.customPorts)) {
       delete company.ports[pid];
@@ -1346,6 +1361,7 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
               );
               m.deliveredLiters = Number(delivered.toFixed(0));
               m.deliverCostEur = costEur;
+              company.fuelBoatRefuels = (company.fuelBoatRefuels || 0) + 1;
               appendLog(
                 company,
                 'voyage',
@@ -1546,6 +1562,9 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
           }
           ship.cargoHoldDistanceNm = distMap;
         }
+        company.totalDistanceNm = Math.round(
+          (company.totalDistanceNm || 0) + Math.max(0, Number(arrivedVoyage.distanceNm) || 0)
+        );
         if (arrivedVoyage.isStopoverLeg) {
           ship.pendingVoyage = null;
           ship.pausedVoyage = arrivedVoyage.savedDestination ?? null;
@@ -3303,6 +3322,7 @@ export function localGameAction(
     company.balance = Math.max(0, Number((company.balance + reward).toFixed(2)));
     company.totalEarnings += reward;
     company.totalContainersDelivered += contract.containers;
+    company.contractsCompleted = (company.contractsCompleted || 0) + 1;
     company.reputation += 4;
     ship.totalVoyages += 1;
     ship.totalProfit += reward;
@@ -4271,6 +4291,73 @@ export function localGameAction(
       });
     }
     return ok();
+  }
+
+  if (url === '/api/game/achievements/claim') {
+    const achievementId = typeof body.achievementId === 'string' ? body.achievementId : '';
+    const def = ACHIEVEMENT_MAP[achievementId];
+    if (!def) {
+      return fail(404, 'Prestatie niet gevonden.');
+    }
+    if (!Array.isArray(company.claimedAchievements)) {
+      company.claimedAchievements = [];
+    }
+    if (company.claimedAchievements.includes(def.id)) {
+      return fail(400, 'Deze prestatie is al geclaimd.');
+    }
+    const metrics = computeAchievementMetrics(company);
+    if (metrics[def.metric] < def.target) {
+      return fail(400, 'Je hebt deze prestatie nog niet behaald.');
+    }
+    company.claimedAchievements.push(def.id);
+    company.balance = Number((company.balance + def.cashReward).toFixed(2));
+    grantXp(company, def.xpReward);
+    appendLog(
+      company,
+      'event',
+      `Prestatie behaald: ${def.title}! (+€${def.cashReward.toLocaleString('nl-NL')} · +${def.xpReward.toLocaleString('nl-NL')} XP)`
+    );
+    return ok({
+      claimedId: def.id,
+      cashReward: def.cashReward,
+      xpReward: def.xpReward,
+    });
+  }
+
+  if (url === '/api/game/achievements/claim-all') {
+    if (!Array.isArray(company.claimedAchievements)) {
+      company.claimedAchievements = [];
+    }
+    const claimedSet = new Set(company.claimedAchievements);
+    const metrics = computeAchievementMetrics(company);
+    let claimedCount = 0;
+    let totalCash = 0;
+    let totalXp = 0;
+    for (const def of ACHIEVEMENTS) {
+      if (claimedSet.has(def.id)) continue;
+      if (metrics[def.metric] >= def.target) {
+        company.claimedAchievements.push(def.id);
+        claimedSet.add(def.id);
+        claimedCount += 1;
+        totalCash += def.cashReward;
+        totalXp += def.xpReward;
+      }
+    }
+    if (claimedCount === 0) {
+      return fail(400, 'Er zijn momenteel geen voltooide prestaties om te claimen.');
+    }
+    company.balance = Number((company.balance + totalCash).toFixed(2));
+    grantXp(company, totalXp);
+    appendLog(
+      company,
+      'event',
+      `${claimedCount} prestatie${claimedCount === 1 ? '' : 's'} geclaimd! (+€${totalCash.toLocaleString('nl-NL')} · +${totalXp.toLocaleString('nl-NL')} XP)`
+    );
+    return ok({
+      claimedCount,
+      totalCash,
+      totalXp,
+    });
   }
 
   return fail(404, 'Actie niet ondersteund.');
