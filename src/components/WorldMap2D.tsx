@@ -2097,7 +2097,7 @@ export function WorldMap2D({
         <button
           type="button"
           onClick={() => zoomCenter(1.45)}
-          className="p-2.5 sm:p-2 text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+          className="min-w-[42px] min-h-[42px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-2.5 sm:p-2 text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
           title="Inzoomen (scrollwiel of dubbelklik)"
         >
           <Plus className="w-4 h-4" />
@@ -2108,7 +2108,7 @@ export function WorldMap2D({
         <button
           type="button"
           onClick={() => zoomCenter(1 / 1.45)}
-          className="p-2 text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+          className="min-w-[42px] min-h-[42px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-2.5 sm:p-2 text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-lg sm:rounded transition-colors cursor-pointer"
           title="Uitzoomen"
         >
           <Minus className="w-4 h-4" />
@@ -2116,7 +2116,7 @@ export function WorldMap2D({
         <button
           type="button"
           onClick={handleFlyToSelection}
-          className="p-2 text-amber-600 hover:text-amber-700 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+          className="min-w-[42px] min-h-[42px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-2.5 sm:p-2 text-amber-600 hover:text-amber-700 hover:bg-slate-100 rounded-lg sm:rounded transition-colors cursor-pointer"
           title="Vlieg naar geselecteerd schip of haven"
         >
           <Crosshair className="w-4 h-4" />
@@ -2124,7 +2124,7 @@ export function WorldMap2D({
         <button
           type="button"
           onClick={handleResetView}
-          className="p-2 text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+          className="min-w-[42px] min-h-[42px] sm:min-w-0 sm:min-h-0 flex items-center justify-center p-2.5 sm:p-2 text-slate-700 hover:text-slate-950 hover:bg-slate-100 rounded-lg sm:rounded transition-colors cursor-pointer"
           title="Wereldoverzicht herstellen"
         >
           <Maximize2 className="w-4 h-4" />
@@ -2182,7 +2182,7 @@ export function WorldMap2D({
                   type="button"
                   onClick={() => handleSelectMapCenter(preset.id)}
                   title={`${preset.label} in het midden zetten`}
-                  className={`px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-lg text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
+                  className={`px-2.5 py-2 sm:py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap ${
                     active
                       ? 'bg-sky-500 text-white shadow-sm'
                       : 'text-slate-700 hover:bg-sky-50 hover:text-sky-800'
@@ -2203,7 +2203,7 @@ export function WorldMap2D({
           <button
             type="button"
             onClick={onToggleRigBuildMode}
-            className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border-b-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`px-3 py-2 rounded-xl border-b-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
               rigBuildMode
                 ? 'bg-emerald-500 text-slate-950 border-emerald-700'
                 : 'bg-white hover:bg-amber-50 text-slate-900 border-slate-300'
@@ -2230,7 +2230,7 @@ export function WorldMap2D({
           <button
             type="button"
             onClick={onToggleFuelBuildMode}
-            className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border-b-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`px-3 py-2 rounded-xl border-b-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
               fuelBuildMode
                 ? 'bg-emerald-500 text-slate-950 border-emerald-700'
                 : 'bg-white hover:bg-sky-50 text-slate-900 border-slate-300'
@@ -2257,7 +2257,7 @@ export function WorldMap2D({
           <button
             type="button"
             onClick={onToggleCoastalBuildMode}
-            className={`px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-xl border-b-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`px-3 sm:px-3.5 py-2 rounded-xl border-b-2 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm active:translate-y-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
               coastalBuildMode
                 ? 'bg-emerald-500 text-slate-950 border-emerald-700'
                 : 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-amber-600'

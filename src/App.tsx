@@ -5,12 +5,12 @@ import {
   Award,
   BookOpen,
   Check,
-  ChevronDown,
-  ChevronUp,
+  ChevronLeft,
   ClipboardList,
   Coins,
   Compass,
   Fuel,
+  LayoutGrid,
   LogOut,
   Map as MapIcon,
   Moon,
@@ -63,6 +63,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { WorldMap2D } from './components/WorldMap2D';
 import { RoutePlannerPanel } from './components/RoutePlannerPanel';
 import { PirateDefenseModal } from './components/PirateDefenseModal';
+import { MobileMenuDrawer } from './components/MobileMenuDrawer';
 
 const ShipyardModal = lazy(() =>
   import('./components/ShipyardModal').then((m) => ({ default: m.ShipyardModal }))
@@ -239,24 +240,7 @@ export default function App() {
   const [previewWaypoints, setPreviewWaypoints] = useState<[number, number][] | null>(null);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(initialUi.current.sidebarTab);
   const [mobilePane, setMobilePane] = useState<'map' | 'panel'>(initialUi.current.mobilePane);
-  const [mobileHeaderCollapsed, setMobileHeaderCollapsed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('vrachtline_mobile_header_collapsed') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const toggleMobileHeader = () => {
-    setMobileHeaderCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('vrachtline_mobile_header_collapsed', next ? '1' : '0');
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  };
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [shipyardState, setShipyardState] = useState<{
     open: boolean;
@@ -436,6 +420,7 @@ export default function App() {
   const resetUiStateToDefaults = useCallback(() => {
     setSidebarTab('route');
     setMobilePane('map');
+    setMobileMenuOpen(false);
     setShipyardState({ open: false, tab: 'buy', shipId: null });
     setPortModalState({ open: false, portId: null, section: 'ports' });
     setPartyModalOpen(false);
@@ -970,133 +955,59 @@ export default function App() {
 
   return (
     <div className="h-[100dvh] w-full flex flex-col bg-[#e8f4fb] dark:bg-[#0d1c2e] text-slate-900 dark:text-sky-50 overflow-hidden transition-colors">
-      {/* Playful Harbor Game Header (2 rows on phone, 1 row on desktop) */}
-      <header className="w-full px-3 sm:px-5 py-2 border-b-2 border-sky-200 dark:border-sky-800/80 bg-white/95 dark:bg-[#11243a]/95 backdrop-blur-sm flex flex-col lg:flex-row lg:items-center justify-between gap-2 lg:gap-3 shrink-0 shadow-[0_4px_16px_rgba(14,74,116,0.08)]">
-        {/* Top Row on mobile (Crest + quick Theme + Logout) */}
-        <div className="flex items-center justify-between gap-2 lg:shrink-0">
+      {/* Playful Harbor Game Header (compact single row on phone, exact original on desktop) */}
+      <header className="w-full px-3 sm:px-5 py-1.5 lg:py-2 border-b-2 border-sky-200 dark:border-sky-800/80 bg-white/95 dark:bg-[#11243a]/95 backdrop-blur-sm flex flex-row items-center justify-between gap-2 lg:gap-3 shrink-0 shadow-[0_4px_16px_rgba(14,74,116,0.08)]">
+        {/* Brand Crest */}
+        <div className="flex items-center justify-between gap-2 lg:shrink-0 min-w-0">
           <button
             type="button"
             onClick={() => {
               setSidebarTab('route');
               setMobilePane('map');
+              setMobileMenuOpen(false);
             }}
-            className="flex items-center gap-2 shrink-0 cursor-pointer group"
+            className="flex items-center gap-2 shrink-0 cursor-pointer group min-h-[40px] lg:min-h-0"
           >
-            <div className="w-9 h-9 lg:w-10 lg:h-10 rounded-2xl bg-amber-400 border-b-4 border-amber-600 flex items-center justify-center shadow-sm group-hover:-rotate-6 transition-transform">
+            <div className="w-8 h-8 lg:w-10 lg:h-10 rounded-xl lg:rounded-2xl bg-amber-400 border-b-4 border-amber-600 flex items-center justify-center shadow-sm group-hover:-rotate-6 transition-transform">
               <Anchor className="w-4 h-4 lg:w-5 lg:h-5 text-slate-950" />
             </div>
             <span
-              className="text-xl lg:text-2xl font-bold tracking-tight text-sky-950 dark:text-white leading-none whitespace-nowrap"
+              className="text-lg lg:text-2xl font-bold tracking-tight text-sky-950 dark:text-white leading-none whitespace-nowrap"
               style={{ fontFamily: 'var(--font-display)' }}
             >
               Vrachtline
             </span>
           </button>
-
-          <div className="flex items-center gap-1.5 lg:hidden shrink-0">
-            {mobileHeaderCollapsed && (
-              <button
-                type="button"
-                onClick={() => setRanksOpen(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold text-amber-800 dark:text-amber-200 tabular-nums whitespace-nowrap cursor-pointer"
-                title="Bekijk rangen & XP"
-              >
-                <Award className="w-3.5 h-3.5" />
-                <span>R{getRankProgress(company.xp || 0).current.level}</span>
-              </button>
-            )}
-            {mobileHeaderCollapsed && (
-              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">
-                {formatEur(company.balance)}
-              </span>
-            )}
-            {mobileHeaderCollapsed && company.activeEvents.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveEventModal(company.activeEvents[0])}
-                className="playful-btn p-2 rounded-xl bg-rose-500 border-b-4 border-rose-700 text-white cursor-pointer"
-                aria-label={`${company.activeEvents.length} alarm`}
-              >
-                <ShieldAlert className="w-4 h-4" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleMobileHeader}
-              className="playful-btn px-2.5 py-2 rounded-xl border-2 border-sky-200 dark:border-sky-700 border-b-4 border-b-sky-300 dark:border-b-sky-900 bg-sky-50 dark:bg-[#17304c] text-sky-900 dark:text-sky-100 text-[11px] font-extrabold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              aria-expanded={!mobileHeaderCollapsed}
-              aria-label={mobileHeaderCollapsed ? 'Menu uitklappen' : 'Menu inklappen'}
-            >
-              {mobileHeaderCollapsed ? (
-                <>
-                  <ChevronDown className="w-4 h-4" />
-                  <span>Menu</span>
-                </>
-              ) : (
-                <>
-                  <ChevronUp className="w-4 h-4" />
-                  <span>Inklappen</span>
-                </>
-              )}
-            </button>
-            {!mobileHeaderCollapsed && (
-              <>
-                <button
-                  type="button"
-                  onClick={toggleTheme}
-                  className="playful-btn p-2 rounded-xl border-2 border-sky-200 dark:border-sky-700 border-b-4 border-b-sky-300 dark:border-b-sky-900 bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-100 cursor-pointer"
-                  aria-label="Thema wisselen"
-                >
-                  {theme === 'dark' ? (
-                    <Sun className="w-4 h-4 text-amber-400" />
-                  ) : (
-                    <Moon className="w-4 h-4 text-indigo-500" />
-                  )}
-                </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (isLocalMode) {
-                  localLogout();
-                } else {
-                  fetch('/api/auth/logout', {
-                    method: 'POST',
-                    credentials: 'include',
-                    headers: {
-                      'X-Requested-With': 'XMLHttpRequest',
-                      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                    },
-                  }).catch(() => {});
-                }
-                try {
-                  localStorage.removeItem(UI_STATE_KEY);
-                } catch {
-                  // ignore storage errors
-                }
-                setToken(null);
-                setUser(null);
-                setCompany(null);
-                setParty(null);
-                setActivePartyCode(null);
-                resetUiStateToDefaults();
-              }}
-              className="playful-btn px-2.5 py-2 text-xs font-extrabold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border-b-4 border-rose-200 dark:border-rose-800 rounded-xl flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-              aria-label="Uitloggen"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Uitloggen</span>
-            </button>
-              </>
-            )}
-          </div>
         </div>
 
-        {/* Zone 2: Chunky Colorful Game Menu Buttons */}
-        <nav
-          className={`${
-            mobileHeaderCollapsed ? 'hidden lg:flex' : 'flex'
-          } items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5 lg:py-1 -mx-1 px-1`}
-        >
+        {/* Phone-only compact status bar (balance, rank, alarm) */}
+        <div className="flex items-center gap-1.5 lg:hidden shrink-0">
+          <button
+            type="button"
+            onClick={() => setRanksOpen(true)}
+            className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold text-amber-900 dark:text-amber-200 tabular-nums whitespace-nowrap cursor-pointer"
+            title="Bekijk rangen & XP"
+          >
+            <Award className="w-3.5 h-3.5" />
+            <span>R{getRankProgress(company.xp || 0).current.level}</span>
+          </button>
+          <span className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">
+            {formatEur(company.balance)}
+          </span>
+          {company.activeEvents.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveEventModal(company.activeEvents[0])}
+              className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-xl bg-rose-500 border-b-2 border-rose-700 text-white cursor-pointer"
+              aria-label={`${company.activeEvents.length} alarm`}
+            >
+              <ShieldAlert className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Zone 2: Chunky Colorful Game Menu Buttons (Desktop only — phone uses bottom bar & menu sheet) */}
+        <nav className="hidden lg:flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5 lg:py-1 -mx-1 px-1">
           <button
             type="button"
             onClick={() => {
@@ -1255,12 +1166,8 @@ export default function App() {
         </div>
       </header>
 
-      {/* Playful Resource HUD Strip */}
-      <div
-        className={`${
-          mobileHeaderCollapsed ? 'hidden lg:flex' : 'flex'
-        } px-3 sm:px-5 py-1.5 sm:py-2 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-r from-sky-100/80 via-white/80 to-amber-50/80 dark:from-[#0f2238] dark:via-[#10253d] dark:to-[#132940] items-center justify-between gap-2 shrink-0 text-[11px] sm:text-xs tabular-nums`}
-      >
+      {/* Playful Resource HUD Strip (Desktop only — phone shows full overview in bottom Menu sheet) */}
+      <div className="hidden lg:flex px-3 sm:px-5 py-1.5 sm:py-2 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-r from-sky-100/80 via-white/80 to-amber-50/80 dark:from-[#0f2238] dark:via-[#10253d] dark:to-[#132940] items-center justify-between gap-2 shrink-0 text-[11px] sm:text-xs tabular-nums">
         <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0">
           <span
             className="font-bold text-xs sm:text-sm text-sky-950 dark:text-white pr-0.5 hidden sm:inline"
@@ -1487,6 +1394,29 @@ export default function App() {
             mobilePane === 'panel' ? 'flex' : 'hidden lg:flex'
           }`}
         >
+          {/* Mobile panel title header with quick back-to-map button */}
+          <div className="lg:hidden px-3 py-2 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-sky-50/90 dark:bg-[#0f2238] flex items-center justify-between gap-2 shrink-0">
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold text-sky-950 dark:text-white truncate">
+                {sidebarTab === 'route'
+                  ? 'Route plannen'
+                  : sidebarTab === 'routes'
+                    ? `Actieve routes (${company.ships.filter((s) => Boolean(s.voyage)).length})`
+                    : sidebarTab === 'fleet'
+                      ? `Mijn vloot (${company.ships.length})`
+                      : 'Scheepsjournaal'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobilePane('map')}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#17304c] border border-sky-200 dark:border-sky-700 text-xs font-extrabold text-sky-900 dark:text-sky-100 flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              <span>Kaart</span>
+            </button>
+          </div>
+
           {/* Playful Dock Tabs (shown on desktop; mobile uses bottom bar) */}
           <div className="hidden lg:block p-3 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-b from-sky-50 to-white dark:from-[#0f2238] dark:to-[#11243a] shrink-0">
             <div className="grid grid-cols-4 gap-1 p-1.5 rounded-2xl bg-sky-100/80 dark:bg-[#0b1929] border-2 border-sky-200/80 dark:border-sky-800">
@@ -2045,70 +1975,166 @@ export default function App() {
         </aside>
       </div>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation Bar (5 ergonomic thumb tabs, lg:hidden) */}
       <nav
         aria-label="Mobiele navigatie"
-        className="lg:hidden grid grid-cols-4 gap-1 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t-2 border-sky-200 dark:border-sky-800 bg-white/98 dark:bg-[#11243a]/98 shrink-0 shadow-[0_-4px_16px_rgba(14,74,116,0.08)]"
+        className="lg:hidden grid grid-cols-5 gap-1 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t-2 border-sky-200 dark:border-sky-800 bg-white/98 dark:bg-[#11243a]/98 shrink-0 shadow-[0_-4px_16px_rgba(14,74,116,0.08)]"
       >
-        {(
-          [
+        {(() => {
+          const activeVoyagesCount = company.ships.filter((s) => Boolean(s.voyage)).length;
+          const claimableCount = getAchievementSummary(company).claimableCount;
+          const items = [
             {
               key: 'map',
               label: 'Kaart',
               icon: MapIcon,
-              active: mobilePane === 'map',
-              onClick: () => setMobilePane('map'),
+              badge: 0,
+              active: !mobileMenuOpen && mobilePane === 'map',
+              onClick: () => {
+                setMobileMenuOpen(false);
+                setMobilePane('map');
+              },
             },
             {
               key: 'route',
               label: 'Route',
               icon: Compass,
-              active: mobilePane === 'panel' && sidebarTab === 'route',
+              badge: 0,
+              active: !mobileMenuOpen && mobilePane === 'panel' && sidebarTab === 'route',
               onClick: () => {
+                setMobileMenuOpen(false);
                 setSidebarTab('route');
                 setMobilePane('panel');
               },
             },
             {
-              key: 'fleet',
-              label: `Vloot (${company.ships.length})`,
-              icon: Ship,
-              active: mobilePane === 'panel' && sidebarTab === 'fleet',
+              key: 'routes',
+              label: 'Routes',
+              icon: Navigation,
+              badge: activeVoyagesCount,
+              active: !mobileMenuOpen && mobilePane === 'panel' && sidebarTab === 'routes',
               onClick: () => {
+                setMobileMenuOpen(false);
+                setSidebarTab('routes');
+                setMobilePane('panel');
+              },
+            },
+            {
+              key: 'fleet',
+              label: 'Vloot',
+              icon: Ship,
+              badge: company.ships.length,
+              active: !mobileMenuOpen && mobilePane === 'panel' && sidebarTab === 'fleet',
+              onClick: () => {
+                setMobileMenuOpen(false);
                 setSidebarTab('fleet');
                 setMobilePane('panel');
               },
             },
             {
-              key: 'logs',
-              label: 'Journaal',
-              icon: ScrollText,
-              active: mobilePane === 'panel' && sidebarTab === 'logs',
-              onClick: () => {
-                setSidebarTab('logs');
-                setMobilePane('panel');
-              },
+              key: 'menu',
+              label: 'Menu',
+              icon: LayoutGrid,
+              badge: claimableCount,
+              isAlertBadge: claimableCount > 0,
+              active: mobileMenuOpen,
+              onClick: () => setMobileMenuOpen((v) => !v),
             },
-          ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              onClick={item.onClick}
-              className={`py-2 px-1 rounded-2xl text-[11px] font-extrabold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                item.active
-                  ? 'bg-amber-400 text-slate-950 border-b-4 border-amber-600 shadow-sm'
-                  : 'text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-900/40'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span className="truncate">{item.label}</span>
-            </button>
-          );
-        })}
+          ];
+
+          return items.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={item.onClick}
+                className={`relative min-h-[54px] py-1.5 px-1 rounded-2xl text-[10.5px] font-extrabold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                  item.active
+                    ? 'bg-amber-400 text-slate-950 border-b-4 border-amber-600 shadow-sm'
+                    : 'text-sky-800 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-900/40'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="truncate max-w-full">{item.label}</span>
+                {item.badge > 0 && (
+                  <span
+                    className={`absolute top-1 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-extrabold flex items-center justify-center tabular-nums ${
+                      'isAlertBadge' in item && item.isAlertBadge
+                        ? 'bg-emerald-500 text-white'
+                        : item.active
+                          ? 'bg-slate-950 text-amber-300'
+                          : 'bg-sky-600 text-white'
+                    }`}
+                  >
+                    {item.badge > 99 ? '99+' : item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          });
+        })()}
       </nav>
+
+      {/* Mobile Bottom-Sheet Menu Drawer (lg:hidden) */}
+      {mobileMenuOpen && (() => {
+        const ach = getAchievementSummary(company);
+        return (
+          <MobileMenuDrawer
+            company={company}
+            party={party}
+            theme={theme}
+            achievementsUnlocked={ach.unlockedCount}
+            achievementsTotal={ach.total}
+            achievementsClaimable={ach.claimableCount}
+            onClose={() => setMobileMenuOpen(false)}
+            onOpenPorts={() =>
+              setPortModalState({ open: true, portId: selectedPortId, section: 'ports' })
+            }
+            onOpenDailyMarket={() => setDailyMarketOpen(true)}
+            onOpenContracts={() => setContractsOpen(true)}
+            onOpenFuelBoats={() => setFuelBoatsOpen(true)}
+            onOpenShipyard={() =>
+              setShipyardState({ open: true, tab: 'buy', shipId: selectedShip?.id || null })
+            }
+            onOpenAchievements={() => setAchievementsOpen(true)}
+            onOpenRanks={() => setRanksOpen(true)}
+            onOpenLogs={() => {
+              setSidebarTab('logs');
+              setMobilePane('panel');
+            }}
+            onOpenParty={() => setPartyModalOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenTutorial={() => setTutorialOpen(true)}
+            onToggleTheme={toggleTheme}
+            onLogout={() => {
+              if (isLocalMode) {
+                localLogout();
+              } else {
+                fetch('/api/auth/logout', {
+                  method: 'POST',
+                  credentials: 'include',
+                  headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                  },
+                }).catch(() => {});
+              }
+              try {
+                localStorage.removeItem(UI_STATE_KEY);
+              } catch {
+                // ignore storage errors
+              }
+              setToken(null);
+              setUser(null);
+              setCompany(null);
+              setParty(null);
+              setActivePartyCode(null);
+              resetUiStateToDefaults();
+            }}
+          />
+        );
+      })()}
 
       {/* Modals (lazy-loaded on demand for faster phone startup) */}
       <Suspense fallback={null}>
