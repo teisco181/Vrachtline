@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowUpCircle, Box, Check, ChevronDown, ChevronUp, Fuel, Gauge, Pencil, Plus, Shield, Ship, Trash2, Wrench, X, Zap } from 'lucide-react';
+import { ArrowUpCircle, Box, Check, ChevronDown, ChevronUp, Fuel, Gauge, Lock, Pencil, Plus, Shield, Ship, Trash2, Wrench, X, Zap } from 'lucide-react';
 import {
   type BuiltPort,
   canPortHandleShip,
@@ -45,10 +45,16 @@ import {
   UpgradeType,
 } from '../shared/maritime';
 import { ShipImage } from './ShipImage';
+import {
+  getRequiredRankForUnlock,
+  getShipClassUnlockKey,
+  hasRankForUnlock,
+} from '../shared/ranks';
 import bannerShipyardImg from '../assets/images/banner_shipyard_dock_1798100431676.jpg';
 
 interface ShipyardModalProps {
   balance: number;
+  xp?: number;
   ships: PlayerShip[];
   builtPorts: Record<string, BuiltPort>;
   customPorts: PortCity[];
@@ -93,6 +99,7 @@ const OTHER_UPGRADES: {
 
 export function ShipyardModal({
   balance,
+  xp = 0,
   ships,
   builtPorts,
   customPorts,
@@ -355,6 +362,9 @@ export function ShipyardModal({
                   const canAfford = balance >= spec.price;
                   const portFits = deliveryBuilt ? canPortHandleShip(deliveryBuilt, cid) : false;
                   const sizeLabel = getShipSizeLabel(size);
+                  const unlockKey = getShipClassUnlockKey(cid);
+                  const rankUnlocked = unlockKey ? hasRankForUnlock(xp, unlockKey) : true;
+                  const reqRank = unlockKey ? getRequiredRankForUnlock(unlockKey) : null;
 
                   return (
                     <div
@@ -369,6 +379,12 @@ export function ShipyardModal({
                             <h3 className="text-lg font-bold text-white">{spec.name}</h3>
                             <p className="text-xs text-slate-200">{spec.subtitle}</p>
                           </div>
+                          {!rankUnlocked && reqRank && (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950/85 border border-amber-400/70 text-amber-300 text-[10px] font-extrabold whitespace-nowrap shrink-0">
+                              <Lock className="w-3 h-3" />
+                              Rang {reqRank.level}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -424,19 +440,21 @@ export function ShipyardModal({
                           </div>
                           <button
                             type="button"
-                            disabled={!deliveryBuilt || !canAfford || !portFits || !hasSlot || busy}
+                            disabled={!rankUnlocked || !deliveryBuilt || !canAfford || !portFits || !hasSlot || busy}
                             onClick={() => handleBuy(cid)}
                             className="px-4 py-2 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 transition-colors cursor-pointer"
                           >
-                            {!deliveryBuilt
-                              ? 'Bouw eerst een haven'
-                              : !hasSlot
-                                ? `Geen ligplaats in ${deliveryPortName}`
-                                : !portFits
-                                  ? 'Haven te klein'
-                                  : canAfford
-                                    ? 'Schip Kopen'
-                                    : 'Onvoldoende Saldo'}
+                            {!rankUnlocked && reqRank
+                              ? `Rang ${reqRank.level} (${reqRank.title})`
+                              : !deliveryBuilt
+                                ? 'Bouw eerst een haven'
+                                : !hasSlot
+                                  ? `Geen ligplaats in ${deliveryPortName}`
+                                  : !portFits
+                                    ? 'Haven te klein'
+                                    : canAfford
+                                      ? 'Schip Kopen'
+                                      : 'Onvoldoende Saldo'}
                           </button>
                         </div>
                       </div>
@@ -692,6 +710,8 @@ export function ShipyardModal({
                   const maxCranes = getShipMaxOnboardCranes(activeShip.classId);
                   const currentCranes = getShipOnboardCranes(activeShip);
                   const nextCost = getShipOnboardCraneCost(activeShip);
+                  const craneRankOk = hasRankForUnlock(xp, 'onboard_crane');
+                  const craneReqRank = getRequiredRankForUnlock('onboard_crane');
                   const dockedIdle =
                     !activeShip.voyage && !activeShip.refuelDivert && activeShip.activity === 'idle';
                   if (maxCranes <= 0) {
@@ -716,11 +736,17 @@ export function ShipyardModal({
                           <div>
                             <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
                               <span>Extra Scheepskranen ({currentCranes} / {maxCranes})</span>
+                              {!craneRankOk && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold">
+                                  <Lock className="w-3 h-3" />
+                                  Rang {craneReqRank.level} ({craneReqRank.title})
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                               Elke extra kraan helpt mee met ontladen (+1 container per minuut). {priceInfo}.
                             </p>
-                            {!dockedIdle && nextCost !== null && (
+                            {craneRankOk && !dockedIdle && nextCost !== null && (
                               <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1">
                                 Schip moet stil aangemeerd liggen in een haven om een kraan te plaatsen.
                               </p>
@@ -736,11 +762,13 @@ export function ShipyardModal({
                           ) : (
                             <button
                               type="button"
-                              disabled={!dockedIdle || balance < nextCost || busy}
+                              disabled={!craneRankOk || !dockedIdle || balance < nextCost || busy}
                               onClick={() => handleUpgrade('onboardCranes')}
                               className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-sky-500 hover:bg-sky-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
                             >
-                              +1 Kraan · {formatEur(nextCost)}
+                              {!craneRankOk
+                                ? `Rang ${craneReqRank.level} vereist`
+                                : `+1 Kraan · ${formatEur(nextCost)}`}
                             </button>
                           )}
                         </div>
@@ -837,19 +865,27 @@ export function ShipyardModal({
                           </div>
                         );
                       }
+                      const m2RankOk = hasRankForUnlock(xp, 'second_engine');
+                      const m2ReqRank = getRequiredRankForUnlock('second_engine');
                       if (!unlocked) return null;
                       return (
                         <div className="p-4 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border-2 border-emerald-400 dark:border-emerald-500/70 flex items-center justify-between gap-4 flex-wrap">
                           <div className="flex items-start gap-3">
                             <Zap className="w-5 h-5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
                             <div>
-                              <div className="text-sm font-bold text-slate-900 dark:text-white">
-                                Motorupgrade (Motor 2) vrijgespeeld!
+                              <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                                <span>Motorupgrade (Motor 2) vrijgespeeld!</span>
+                                {!m2RankOk && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold">
+                                    <Lock className="w-3 h-3" />
+                                    Rang {m2ReqRank.level} ({m2ReqRank.title})
+                                  </span>
+                                )}
                               </div>
                               <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                                 Maakt {activeShip.name} direct <strong>15% sneller</strong> en geeft weer <strong>6 Motorefficiëntie-</strong> en <strong>6 Romp &amp; Schroef-upgrades</strong>.
                               </p>
-                              {!dockedIdle && (
+                              {m2RankOk && !dockedIdle && (
                                 <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1">
                                   Schip moet stil aangemeerd liggen in een haven.
                                 </p>
@@ -858,12 +894,16 @@ export function ShipyardModal({
                           </div>
                           <button
                             type="button"
-                            disabled={!dockedIdle || balance < cost || busy}
+                            disabled={!m2RankOk || !dockedIdle || balance < cost || busy}
                             onClick={() => handleUpgrade('engineTier')}
                             className="px-4 py-2.5 text-xs font-extrabold rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border-b-2 border-emerald-700 disabled:border-transparent"
                           >
-                            <Zap className="w-3.5 h-3.5" />
-                            <span>Motorupgrade · {formatEur(cost)}</span>
+                            {!m2RankOk ? <Lock className="w-3.5 h-3.5" /> : <Zap className="w-3.5 h-3.5" />}
+                            <span>
+                              {!m2RankOk
+                                ? `Rang ${m2ReqRank.level} vereist`
+                                : `Motorupgrade · ${formatEur(cost)}`}
+                            </span>
                           </button>
                         </div>
                       );

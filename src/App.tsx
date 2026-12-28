@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 
 import oilRigIconUrl from './assets/oil_rig_icon.svg';
 import {
   Anchor,
+  Award,
   BookOpen,
   Check,
   ChevronDown,
@@ -80,6 +81,9 @@ const ContractsModal = lazy(() =>
 const FuelBoatsModal = lazy(() =>
   import('./components/FuelBoatsModal').then((m) => ({ default: m.FuelBoatsModal }))
 );
+const RanksModal = lazy(() =>
+  import('./components/RanksModal').then((m) => ({ default: m.RanksModal }))
+);
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
@@ -92,6 +96,7 @@ import {
   saveMapLabelSettings,
 } from './shared/mapLabels';
 import { getGameDayNumber } from './shared/dailyMarket';
+import { getRankProgress } from './shared/ranks';
 import {
   getLocalActiveSession,
   getLocalUserJoinedAt,
@@ -238,6 +243,7 @@ export default function App() {
   const [dailyMarketOpen, setDailyMarketOpen] = useState(false);
   const [contractsOpen, setContractsOpen] = useState(false);
   const [fuelBoatsOpen, setFuelBoatsOpen] = useState(false);
+  const [ranksOpen, setRanksOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [renamingShipId, setRenamingShipId] = useState<string | null>(null);
@@ -907,6 +913,17 @@ export default function App() {
 
           <div className="flex items-center gap-1.5 lg:hidden shrink-0">
             {mobileHeaderCollapsed && (
+              <button
+                type="button"
+                onClick={() => setRanksOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-[11px] font-extrabold text-amber-800 dark:text-amber-200 tabular-nums whitespace-nowrap cursor-pointer"
+                title="Bekijk rangen & XP"
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>R{getRankProgress(company.xp || 0).current.level}</span>
+              </button>
+            )}
+            {mobileHeaderCollapsed && (
               <span className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums whitespace-nowrap">
                 {formatEur(company.balance)}
               </span>
@@ -1180,6 +1197,35 @@ export default function App() {
             {company.reputation}
             <span className="hidden sm:inline"> sterren</span>
           </span>
+          <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
+          {(() => {
+            const rp = getRankProgress(company.xp || 0);
+            return (
+              <button
+                type="button"
+                onClick={() => setRanksOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-xl bg-white/90 dark:bg-[#17304c] border border-amber-300 dark:border-amber-600/70 hover:bg-amber-50 dark:hover:bg-[#1e3e61] font-extrabold text-sky-950 dark:text-white shrink-0 cursor-pointer transition"
+                title="Klik om alle rangen, XP en ontgrendelingen te bekijken"
+              >
+                <span
+                  className="inline-flex items-center justify-center w-4 h-4 rounded-md text-[9.5px] font-extrabold text-white"
+                  style={{ backgroundColor: rp.current.badgeColor }}
+                >
+                  {rp.current.level}
+                </span>
+                <span>{rp.current.title}</span>
+                <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-sky-300">
+                  <span className="w-12 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden inline-block">
+                    <span
+                      className="block h-full rounded-full"
+                      style={{ width: `${rp.pct}%`, backgroundColor: rp.current.badgeColor }}
+                    />
+                  </span>
+                  {rp.xp.toLocaleString('nl-NL')} XP
+                </span>
+              </button>
+            );
+          })()}
           <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
           <span className="font-extrabold text-orange-700 dark:text-orange-300 shrink-0">
             Dag {getGameDayNumber(company.simElapsedHours || 0)}
@@ -1979,6 +2025,7 @@ export default function App() {
       {shipyardState.open && (
         <ShipyardModal
           balance={company.balance}
+          xp={company.xp || 0}
           ships={company.ships}
           builtPorts={company.ports || {}}
           customPorts={company.customPorts || []}
@@ -1999,6 +2046,7 @@ export default function App() {
       {portModalState.open && (
         <PortManagerModal
           balance={company.balance}
+          xp={company.xp || 0}
           builtPorts={company.ports || {}}
           customPorts={company.customPorts || []}
           ships={company.ships}
@@ -2094,6 +2142,7 @@ export default function App() {
       {fuelBoatsOpen && (
         <FuelBoatsModal
           balance={company.balance}
+          xp={company.xp || 0}
           customFuelStations={company.customFuelStations || EMPTY_FUELS}
           fuelBoats={company.fuelBoats || EMPTY_FUEL_BOATS}
           ships={company.ships}
@@ -2112,6 +2161,10 @@ export default function App() {
           onFillBoat={handleFillFuelBoat}
           onSendBoat={handleSendFuelBoat}
         />
+      )}
+
+      {ranksOpen && (
+        <RanksModal xp={company.xp || 0} onClose={() => setRanksOpen(false)} />
       )}
 
       {settingsOpen && (

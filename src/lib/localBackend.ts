@@ -132,6 +132,13 @@ import {
 
 import { queueUpload, isSyncing, cloudLogout, cloudDelete, setActiveCloudPartyContext } from './cloud';
 import {
+  awardCompanyXp,
+  estimateLegacyXp,
+  getRankLockMessage,
+  getShipClassUnlockKey,
+  XP_REWARDS,
+} from '../shared/ranks';
+import {
   CONTRACT_INTERVAL_MS,
   MAX_ACTIVE_CONTRACTS,
   releaseContractsForShip,
@@ -184,6 +191,17 @@ const LEVEL_ORDER: Record<PortTier, number> = {
   large: 3,
 };
 
+function grantXp(company: CompanyState, amount: number) {
+  const res = awardCompanyXp(company, amount);
+  if (res.leveledUp) {
+    appendLog(
+      company,
+      'event',
+      `Promotie! Je bent nu Rang ${res.newRank.level}: ${res.newRank.title} (${company.xp?.toLocaleString('nl-NL')} XP)!`
+    );
+  }
+}
+
 function normalizeLocalCompany(company: CompanyState): CompanyState {
   if (!Array.isArray(company.customPorts)) company.customPorts = [];
   if (!Array.isArray(company.customRigs)) company.customRigs = [];
@@ -228,6 +246,11 @@ function normalizeLocalCompany(company: CompanyState): CompanyState {
       ? company.simElapsedHours
       : 0
   );
+  if (typeof company.xp !== 'number' || !Number.isFinite(company.xp) || company.xp < 0) {
+    company.xp = estimateLegacyXp(company);
+  } else {
+    company.xp = Math.floor(company.xp);
+  }
   for (const pid of Object.keys(company.ports)) {
     if (!getPortById(pid, company.customPorts)) {
       delete company.ports[pid];
@@ -1174,6 +1197,12 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
                 company.reputation += Math.max(2, Math.round(pv.durationHours * 1.2));
                 ship.totalVoyages += 1;
                 ship.totalProfit += netRevenue;
+                grantXp(
+                  company,
+                  containers > 0
+                    ? XP_REWARDS.voyageBase + containers * XP_REWARDS.voyagePerContainer
+                    : 25
+                );
                 if (containers > 0) {
                   appendLog(
                     company,
@@ -1196,6 +1225,12 @@ function advanceCompany(company: CompanyState, nowMs: number, overrideTimeScale?
                 company.reputation += Math.max(2, Math.round(pv.durationHours * 1.2));
                 ship.totalVoyages += 1;
                 ship.totalProfit += netRevenue;
+                grantXp(
+                  company,
+                  containers > 0
+                    ? XP_REWARDS.voyageBase + containers * XP_REWARDS.voyagePerContainer
+                    : 25
+                );
                 const cargoKindLabel =
                   pv.cargoMode === 'oil_trade' ? 'Ruwe Olie verkocht' : 'ontladen';
                 const remainingHold = getShipUsedCargo(ship);
@@ -2084,12 +2119,15 @@ export function localGameAction(
     const chosenTier: PortTier =
       body.tier === 'medium' || body.tier === 'large' ? body.tier : 'small';
     if (company.ports[city.id]) return fail(400, `U heeft al een haven in ${city.name}.`);
+    const portLock = getRankLockMessage(company.xp || 0, 'own_port');
+    if (portLock) return fail(403, portLock);
     const cost = getPortBuildCost(city.id, chosenTier);
     if (company.balance < cost) {
       return fail(400, `Onvoldoende saldo (€${cost.toLocaleString('nl-NL')} nodig).`);
     }
     company.balance -= cost;
     company.ports[city.id] = createBuiltPort(city.id, chosenTier);
+    grantXp(company, XP_REWARDS.facilityBuilt);
     appendLog(
       company,
       'purchase',
@@ -2099,6 +2137,8 @@ export function localGameAction(
   }
 
   if (url === '/api/game/port/custom/build') {
+    const customPortLock = getRankLockMessage(company.xp || 0, 'own_port');
+    if (customPortLock) return fail(403, customPortLock);
     const cleanName = typeof body.name === 'string' ? body.name.trim().slice(0, 32) : '';
     if (cleanName.length < 2) return fail(400, 'Geef een havennaam op (minimaal 2 tekens).');
     const numLon = Number(body.lon);
@@ -2151,6 +2191,7 @@ export function localGameAction(
     company.balance -= cost;
     company.customPorts.push(newCity);
     company.ports[customId] = createBuiltPort(customId, chosenTier);
+    grantXp(company, XP_REWARDS.facilityBuilt);
     for (const ship of company.ships) {
       if (!ship.voyage && !ship.refuelDivert && !ship.currentPortId) {
         ship.currentPortId = customId;
@@ -2165,6 +2206,8 @@ export function localGameAction(
   }
 
   if (url === '/api/game/rig/custom/build') {
+    const rigLock = getRankLockMessage(company.xp || 0, 'oil_rig');
+    if (rigLock) return fail(403, rigLock);
     const cleanName = typeof body.name === 'string' ? body.name.trim().slice(0, 32) : '';
     if (cleanName.length < 2) {
       return fail(400, 'Geef een boorplatformnaam op (minimaal 2 tekens).');
@@ -2217,6 +2260,7 @@ export function localGameAction(
     };
     company.balance -= OIL_RIG_BUILD_COST;
     company.customRigs.push(newRig);
+    grantXp(company, XP_REWARDS.facilityBuilt);
     appendLog(
       company,
       'purchase',
@@ -2226,6 +2270,8 @@ export function localGameAction(
   }
 
   if (url === '/api/game/fuel-station/custom/build') {
+    const fsLock = getRankLockMessage(company.xp || 0, 'own_fuel_station');
+    if (fsLock) return fail(403, fsLock);
     const cleanName = typeof body.name === 'string' ? body.name.trim().slice(0, 32) : '';
     if (cleanName.length < 2) {
       return fail(400, 'Geef een naam op voor het fuel station (minimaal 2 tekens).');
@@ -2279,6 +2325,7 @@ export function localGameAction(
     };
     company.balance -= FUEL_STATION_BUILD_COST;
     company.customFuelStations.push(newFuel);
+    grantXp(company, XP_REWARDS.facilityBuilt);
     appendLog(
       company,
       'purchase',
@@ -2288,6 +2335,8 @@ export function localGameAction(
   }
 
   if (url === '/api/game/fuelboat/slot/buy') {
+    const fbLock = getRankLockMessage(company.xp || 0, 'fuel_boat');
+    if (fbLock) return fail(403, fbLock);
     const stationId = typeof body.stationId === 'string' ? body.stationId : '';
     const station = company.customFuelStations.find((f) => f.id === stationId);
     if (!station) return fail(404, 'Eigen fuel station niet gevonden.');
@@ -2315,6 +2364,8 @@ export function localGameAction(
   }
 
   if (url === '/api/game/fuelboat/buy') {
+    const fbLock = getRankLockMessage(company.xp || 0, 'fuel_boat');
+    if (fbLock) return fail(403, fbLock);
     const stationId = typeof body.stationId === 'string' ? body.stationId : '';
     const station = company.customFuelStations.find((f) => f.id === stationId);
     if (!station) return fail(404, 'Eigen fuel station niet gevonden.');
@@ -2352,6 +2403,7 @@ export function localGameAction(
     company.balance = Number((company.balance - FUEL_BOAT_BUY_COST).toFixed(2));
     if (!Array.isArray(company.fuelBoats)) company.fuelBoats = [];
     company.fuelBoats.push(newBoat);
+    grantXp(company, XP_REWARDS.fuelBoatBought);
     appendLog(
       company,
       'purchase',
@@ -2762,6 +2814,11 @@ export function localGameAction(
       return fail(400, 'Geen haven gekozen. Bouw eerst een eigen haven aan de kust.');
     }
     const spec = SHIP_CLASSES[classId as ShipClassId];
+    const shipUnlockKey = getShipClassUnlockKey(spec.id);
+    if (shipUnlockKey) {
+      const shipLock = getRankLockMessage(company.xp || 0, shipUnlockKey);
+      if (shipLock) return fail(403, shipLock);
+    }
     const size = shipClassToSize(spec.id);
     const builtPort = company.ports[targetPort.id];
     if (!builtPort) return fail(400, `U heeft nog geen haven gebouwd in ${targetPort.name}.`);
@@ -2791,6 +2848,7 @@ export function localGameAction(
     };
     company.balance -= spec.price;
     company.ships.push(newShip);
+    grantXp(company, XP_REWARDS.shipBought);
     appendLog(
       company,
       'purchase',
@@ -2872,6 +2930,8 @@ export function localGameAction(
     }
 
     if (body.upgradeType === 'onboardCranes') {
+      const craneLock = getRankLockMessage(company.xp || 0, 'onboard_crane');
+      if (craneLock) return fail(403, craneLock);
       if (ship.activity !== 'idle') {
         return fail(400, 'Schip moet stil liggen (niet laden/ontladen) om een kraan te plaatsen.');
       }
@@ -2892,6 +2952,7 @@ export function localGameAction(
       }
       company.balance -= cost;
       ship.upgrades.onboardCranes = currentCranes + 1;
+      grantXp(company, XP_REWARDS.majorUpgrade);
       appendLog(
         company,
         'purchase',
@@ -2901,6 +2962,8 @@ export function localGameAction(
     }
 
     if (body.upgradeType === 'engineTier') {
+      const m2Lock = getRankLockMessage(company.xp || 0, 'second_engine');
+      if (m2Lock) return fail(403, m2Lock);
       if (ship.activity !== 'idle') {
         return fail(400, 'Schip moet stil liggen om de motorupgrade te plaatsen.');
       }
@@ -2919,6 +2982,7 @@ export function localGameAction(
       }
       company.balance = Number((company.balance - cost).toFixed(2));
       ship.upgrades.engineTier = 2;
+      grantXp(company, XP_REWARDS.majorUpgrade);
       appendLog(
         company,
         'purchase',
@@ -3133,6 +3197,7 @@ export function localGameAction(
     company.totalEarnings += revenue;
     company.totalContainersDelivered += qty;
     ship.totalProfit += revenue;
+    grantXp(company, Math.max(XP_REWARDS.marketSellMin, qty * XP_REWARDS.marketSellPerContainer));
     const bonusText =
       bonusPct > 0
         ? ` incl. +${bonusPct.toString().replace('.', ',')}% afstandsbonus`
@@ -3229,6 +3294,7 @@ export function localGameAction(
     company.reputation += 4;
     ship.totalVoyages += 1;
     ship.totalProfit += reward;
+    grantXp(company, XP_REWARDS.contractBase + contract.containers * XP_REWARDS.contractPerContainer);
 
     // Was de timer gepauzeerd bij 3 contracten? Start nu een nieuwe periode van 3 uur!
     if (company.contracts.length < MAX_ACTIVE_CONTRACTS && company.nextContractAtMs == null) {
@@ -4086,6 +4152,7 @@ export function localGameAction(
         company.balance += 12000;
         company.reputation += 10;
         company.piratesRepelled += 1;
+        grantXp(company, XP_REWARDS.pirateRepelled);
         appendLog(company, 'pirate', `Piratenaanval op ${evt.shipName} succesvol afgeslagen!`);
       } else {
         const guardedCount = Array.isArray(body.defendedZones) ? body.defendedZones.length : 0;

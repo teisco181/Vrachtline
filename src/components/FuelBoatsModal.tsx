@@ -4,6 +4,7 @@ import {
   ChevronUp,
   Droplets,
   Fuel,
+  Lock,
   MapPin,
   Navigation,
   Plus,
@@ -29,9 +30,11 @@ import {
   interpolateShipPosition,
   PlayerShip,
 } from '../shared/maritime';
+import { getRequiredRankForUnlock, hasRankForUnlock } from '../shared/ranks';
 
 interface FuelBoatsModalProps {
   balance: number;
+  xp?: number;
   customFuelStations: FuelStation[];
   fuelBoats: FuelBoat[];
   ships: PlayerShip[];
@@ -45,6 +48,7 @@ interface FuelBoatsModalProps {
 
 export function FuelBoatsModal({
   balance,
+  xp = 0,
   customFuelStations,
   fuelBoats,
   ships,
@@ -58,6 +62,8 @@ export function FuelBoatsModal({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [boatNames, setBoatNames] = useState<Record<string, string>>({});
   const [mobileTopCollapsed, setMobileTopCollapsed] = useState(false);
+  const boatRankOk = hasRankForUnlock(xp, 'fuel_boat');
+  const boatReqRank = getRequiredRankForUnlock('fuel_boat');
 
   const sailingShips = ships.filter(
     (s): s is PlayerShip & { voyage: NonNullable<PlayerShip['voyage']> } => Boolean(s.voyage)
@@ -159,8 +165,10 @@ export function FuelBoatsModal({
               const stationBoats = fuelBoats.filter((b) => b.stationId === station.id);
               const freeSlots = Math.max(0, slots - stationBoats.length);
               const canBuySlot =
-                slots < FUEL_BOAT_MAX_SLOTS_PER_STATION && balance >= FUEL_BOAT_SLOT_COST;
-              const canBuyBoat = freeSlots > 0 && balance >= FUEL_BOAT_BUY_COST;
+                boatRankOk &&
+                slots < FUEL_BOAT_MAX_SLOTS_PER_STATION &&
+                balance >= FUEL_BOAT_SLOT_COST;
+              const canBuyBoat = boatRankOk && freeSlots > 0 && balance >= FUEL_BOAT_BUY_COST;
 
               return (
                 <div
@@ -190,11 +198,13 @@ export function FuelBoatsModal({
                         onClick={() => runAction(`slot-${station.id}`, () => onBuySlot(station.id))}
                         className="px-3 py-2 rounded-xl bg-sky-400 hover:bg-sky-300 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 border-b-2 border-sky-600 disabled:border-transparent text-slate-950 text-xs font-extrabold flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        <Plus className="w-3.5 h-3.5" />
+                        {!boatRankOk ? <Lock className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
                         <span>
-                          {slots >= FUEL_BOAT_MAX_SLOTS_PER_STATION
-                            ? 'Max plaatsen'
-                            : `Plaats · ${formatEur(FUEL_BOAT_SLOT_COST)}`}
+                          {!boatRankOk
+                            ? `Rang ${boatReqRank.level} (${boatReqRank.title})`
+                            : slots >= FUEL_BOAT_MAX_SLOTS_PER_STATION
+                              ? 'Max plaatsen'
+                              : `Plaats · ${formatEur(FUEL_BOAT_SLOT_COST)}`}
                         </span>
                       </button>
                     </div>

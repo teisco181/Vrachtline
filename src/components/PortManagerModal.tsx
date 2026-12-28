@@ -48,10 +48,12 @@ import {
   STANDPLAATS_SPECS,
   STATION_MAX_CRANES,
 } from '../shared/maritime';
+import { getRequiredRankForUnlock, hasRankForUnlock } from '../shared/ranks';
 import bannerPortImg from '../assets/images/banner_port_island_1798100431723.jpg';
 
 interface PortManagerModalProps {
   balance: number;
+  xp?: number;
   builtPorts: Record<string, BuiltPort>;
   customPorts: PortCity[];
   ships: PlayerShip[];
@@ -73,6 +75,7 @@ interface PortManagerModalProps {
 
 export function PortManagerModal({
   balance,
+  xp = 0,
   builtPorts,
   customPorts,
   ships,
@@ -103,6 +106,8 @@ export function PortManagerModal({
   const [filter, setFilter] = useState<'all' | 'built' | 'unbuilt' | 'small'>('all');
   const [busy, setBusy] = useState(false);
   const [mobileTopCollapsed, setMobileTopCollapsed] = useState(false);
+  const portRankOk = hasRankForUnlock(xp, 'own_port');
+  const portReqRank = getRequiredRankForUnlock('own_port');
 
   const selectedCity = allPorts.find((p) => p.id === selectedPortId) || allPorts[0] || null;
   const built = selectedCity ? builtPorts[selectedCity.id] : undefined;
@@ -213,11 +218,14 @@ export function PortManagerModal({
 
           <button
             type="button"
+            disabled={!portRankOk}
             onClick={onStartCoastalBuild}
-            className="playful-btn px-4 py-2 bg-amber-400 hover:bg-amber-300 border-b-4 border-amber-600 text-slate-950 font-extrabold text-xs rounded-2xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="playful-btn px-4 py-2 bg-amber-400 hover:bg-amber-300 disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 border-b-4 border-amber-600 disabled:border-transparent text-slate-950 font-extrabold text-xs rounded-2xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Anchor className="w-4 h-4" />
-            <span>Nieuwe haven op kaart</span>
+            <span>
+              {portRankOk ? 'Nieuwe haven op kaart' : `Eigen haven vanaf Rang ${portReqRank.level}`}
+            </span>
           </button>
         </div>
 
@@ -406,11 +414,13 @@ export function PortManagerModal({
                         </div>
                         <button
                           type="button"
-                          disabled={!canAfford || busy}
+                          disabled={!portRankOk || !canAfford || busy}
                           onClick={() => handleAction(() => onBuildPort(selectedCity.id, tier))}
                           className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 font-semibold text-xs rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          Bouwen · {formatEur(cost)}
+                          {!portRankOk
+                            ? `Rang ${portReqRank.level} (${portReqRank.title})`
+                            : `Bouwen · ${formatEur(cost)}`}
                         </button>
                       </div>
                     );

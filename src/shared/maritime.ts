@@ -324,6 +324,7 @@ export interface CompanyState {
   contracts?: ShippingContract[]; // actieve vrachtcontracten (max 3, opgeslagen in Firestore saves/{uid})
   nextContractAtMs?: number | null; // tijdstip voor volgende contract (null = gepauzeerd bij 3)
   fuelBoats?: FuelBoat[]; // eigen fuelboten/tankboten bij eigen fuel stations (opgeslagen in saves/{uid})
+  xp?: number; // ervaringspunten voor rangen en ontgrendelingen
   lastTickMs: number;
 }
 
@@ -2738,6 +2739,7 @@ export function createInitialCompanyState(companyName: string): CompanyState {
     totalEarnings: 0,
     totalContainersDelivered: 0,
     piratesRepelled: 0,
+    xp: 0,
     simElapsedHours: 0,
     lastTickMs: Date.now(),
   };
