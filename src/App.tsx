@@ -98,17 +98,17 @@ import {
 import { getGameDayNumber } from './shared/dailyMarket';
 import { getRankProgress } from './shared/ranks';
 import {
-  getLocalActiveSession,
   getLocalUserJoinedAt,
   getLocalUserMemberSummary,
-  getLocalUserPartyCode,
   leaveCloudPartyLocal,
   localDeleteAccount,
   localGameAction,
   localLogout,
+  restoreCloudSessionUser,
   tickLocalSimulation,
 } from './lib/localBackend';
 import {
+  cloudRestoreSession,
   isSyncing,
   queuePartyMemberSync,
   subscribeToCloudParty,
@@ -126,6 +126,7 @@ const EMPTY_TRACKER: CompanyState['rigFoodTracker'] = {};
 
 interface SavedUiState {
   sidebarTab: SidebarTab;
+  mobilePane: 'map' | 'panel';
   selectedShipId: string | null;
   selectedPortId: string | null;
   shipyardState: {
@@ -139,16 +140,29 @@ interface SavedUiState {
     section: 'ports' | 'standplaatsen';
   };
   partyModalOpen: boolean;
+  dailyMarketOpen: boolean;
+  contractsOpen: boolean;
+  fuelBoatsOpen: boolean;
+  ranksOpen: boolean;
+  settingsOpen: boolean;
+  tutorialOpen: boolean;
 }
 
 function loadSavedUiState(): SavedUiState {
   const defaults: SavedUiState = {
     sidebarTab: 'route',
+    mobilePane: 'map',
     selectedShipId: null,
     selectedPortId: null,
     shipyardState: { open: false, tab: 'buy', shipId: null },
     portModalState: { open: false, portId: null, section: 'ports' },
     partyModalOpen: false,
+    dailyMarketOpen: false,
+    contractsOpen: false,
+    fuelBoatsOpen: false,
+    ranksOpen: false,
+    settingsOpen: false,
+    tutorialOpen: false,
   };
   try {
     const raw = localStorage.getItem(UI_STATE_KEY);
@@ -162,6 +176,7 @@ function loadSavedUiState(): SavedUiState {
         : 'route';
     return {
       sidebarTab,
+      mobilePane: parsed.mobilePane === 'panel' ? 'panel' : 'map',
       selectedShipId: typeof parsed.selectedShipId === 'string' ? parsed.selectedShipId : null,
       selectedPortId: typeof parsed.selectedPortId === 'string' ? parsed.selectedPortId : null,
       shipyardState: {
@@ -177,6 +192,12 @@ function loadSavedUiState(): SavedUiState {
         section: parsed.portModalState?.section === 'standplaatsen' ? 'standplaatsen' : 'ports',
       },
       partyModalOpen: Boolean(parsed.partyModalOpen),
+      dailyMarketOpen: Boolean(parsed.dailyMarketOpen),
+      contractsOpen: Boolean(parsed.contractsOpen),
+      fuelBoatsOpen: Boolean(parsed.fuelBoatsOpen),
+      ranksOpen: Boolean(parsed.ranksOpen),
+      settingsOpen: Boolean(parsed.settingsOpen),
+      tutorialOpen: Boolean(parsed.tutorialOpen),
     };
   } catch {
     return defaults;
@@ -209,7 +230,7 @@ export default function App() {
   );
   const [previewWaypoints, setPreviewWaypoints] = useState<[number, number][] | null>(null);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(initialUi.current.sidebarTab);
-  const [mobilePane, setMobilePane] = useState<'map' | 'panel'>('map');
+  const [mobilePane, setMobilePane] = useState<'map' | 'panel'>(initialUi.current.mobilePane);
   const [mobileHeaderCollapsed, setMobileHeaderCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('vrachtline_mobile_header_collapsed') === '1';
@@ -240,12 +261,12 @@ export default function App() {
     section: 'ports' | 'standplaatsen';
   }>(initialUi.current.portModalState);
   const [partyModalOpen, setPartyModalOpen] = useState(initialUi.current.partyModalOpen);
-  const [dailyMarketOpen, setDailyMarketOpen] = useState(false);
-  const [contractsOpen, setContractsOpen] = useState(false);
-  const [fuelBoatsOpen, setFuelBoatsOpen] = useState(false);
-  const [ranksOpen, setRanksOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [dailyMarketOpen, setDailyMarketOpen] = useState(initialUi.current.dailyMarketOpen);
+  const [contractsOpen, setContractsOpen] = useState(initialUi.current.contractsOpen);
+  const [fuelBoatsOpen, setFuelBoatsOpen] = useState(initialUi.current.fuelBoatsOpen);
+  const [ranksOpen, setRanksOpen] = useState(initialUi.current.ranksOpen);
+  const [settingsOpen, setSettingsOpen] = useState(initialUi.current.settingsOpen);
+  const [tutorialOpen, setTutorialOpen] = useState(initialUi.current.tutorialOpen);
   const [renamingShipId, setRenamingShipId] = useState<string | null>(null);
   const [renameShipDraft, setRenameShipDraft] = useState('');
   const [labelSettings, setLabelSettings] = useState<MapLabelSettings>(() =>
@@ -292,7 +313,7 @@ export default function App() {
     }
   }, [theme]);
 
-  // Restore active session on page load / browser refresh so user stays on their screen
+  // Restore active session on page load / browser refresh so user stays logged in on their screen
   useEffect(() => {
     let cancelled = false;
 
@@ -300,26 +321,31 @@ export default function App() {
       const isStaticGithubPages =
         typeof window !== 'undefined' && /\.github\.io$/i.test(window.location.hostname);
 
-      const tryRestoreLocal = () => {
-        const localSession = getLocalActiveSession();
-        if (!cancelled && localSession) {
-          setIsLocalMode(true);
-          setToken(localSession.token);
-          setUser(localSession.user);
-          setCompany(localSession.company);
-          setParty(localSession.party || null);
-          setActivePartyCode(getLocalUserPartyCode(localSession.user.id));
-          setPortMarkets(localSession.portMarkets || []);
-        }
-      };
-
-      if (isStaticGithubPages) {
-        tryRestoreLocal();
-        if (!cancelled) setAuthChecking(false);
-        return;
-      }
-
       try {
+        const cloudSession = await cloudRestoreSession();
+        if (!cancelled && cloudSession) {
+          const restored = restoreCloudSessionUser(
+            cloudSession.uid,
+            cloudSession.email,
+            cloudSession.saved,
+            cloudSession.sessionMatches
+          );
+          if (restored) {
+            setIsLocalMode(true);
+            setToken(restored.token);
+            setUser(restored.user);
+            setCompany(restored.company);
+            setParty(restored.party || null);
+            setActivePartyCode(restored.activePartyCode ?? null);
+            setPortMarkets(restored.portMarkets || []);
+            return;
+          }
+        }
+
+        if (isStaticGithubPages) {
+          return;
+        }
+
         const res = await fetch('/api/auth/me', {
           method: 'GET',
           credentials: 'include',
@@ -327,7 +353,6 @@ export default function App() {
         });
         const contentType = res.headers.get('content-type') || '';
         if (!contentType.includes('application/json')) {
-          tryRestoreLocal();
           return;
         }
         if (res.ok) {
@@ -342,7 +367,7 @@ export default function App() {
           }
         }
       } catch {
-        tryRestoreLocal();
+        // stay on login screen if no session can be restored
       } finally {
         if (!cancelled) {
           setAuthChecking(false);
@@ -356,23 +381,60 @@ export default function App() {
     };
   }, []);
 
-  // Persist current screen / tab / selection so browser refresh stays on the same screen
+  // Persist current screen / tab / modal / selection so browser refresh stays on the same screen
   useEffect(() => {
     if (!token || !user) return;
     try {
       const uiState: SavedUiState = {
         sidebarTab,
+        mobilePane,
         selectedShipId,
         selectedPortId,
         shipyardState,
         portModalState,
         partyModalOpen,
+        dailyMarketOpen,
+        contractsOpen,
+        fuelBoatsOpen,
+        ranksOpen,
+        settingsOpen,
+        tutorialOpen,
       };
       localStorage.setItem(UI_STATE_KEY, JSON.stringify(uiState));
     } catch {
       // ignore storage quota errors
     }
-  }, [token, user, sidebarTab, selectedShipId, selectedPortId, shipyardState, portModalState, partyModalOpen]);
+  }, [
+    token,
+    user,
+    sidebarTab,
+    mobilePane,
+    selectedShipId,
+    selectedPortId,
+    shipyardState,
+    portModalState,
+    partyModalOpen,
+    dailyMarketOpen,
+    contractsOpen,
+    fuelBoatsOpen,
+    ranksOpen,
+    settingsOpen,
+    tutorialOpen,
+  ]);
+
+  const resetUiStateToDefaults = useCallback(() => {
+    setSidebarTab('route');
+    setMobilePane('map');
+    setShipyardState({ open: false, tab: 'buy', shipId: null });
+    setPortModalState({ open: false, portId: null, section: 'ports' });
+    setPartyModalOpen(false);
+    setDailyMarketOpen(false);
+    setContractsOpen(false);
+    setFuelBoatsOpen(false);
+    setRanksOpen(false);
+    setSettingsOpen(false);
+    setTutorialOpen(false);
+  }, []);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -996,11 +1058,7 @@ export default function App() {
                 setCompany(null);
                 setParty(null);
                 setActivePartyCode(null);
-                setSidebarTab('route');
-                setMobilePane('map');
-                setShipyardState({ open: false, tab: 'buy', shipId: null });
-                setPortModalState({ open: false, portId: null, section: 'ports' });
-                setPartyModalOpen(false);
+                resetUiStateToDefaults();
               }}
               className="playful-btn px-2.5 py-2 text-xs font-extrabold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border-b-4 border-rose-200 dark:border-rose-800 rounded-xl flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               aria-label="Uitloggen"
@@ -1151,11 +1209,7 @@ export default function App() {
               setCompany(null);
               setParty(null);
               setActivePartyCode(null);
-              setSidebarTab('route');
-              setMobilePane('map');
-              setShipyardState({ open: false, tab: 'buy', shipId: null });
-              setPortModalState({ open: false, portId: null, section: 'ports' });
-              setPartyModalOpen(false);
+              resetUiStateToDefaults();
             }}
             className="playful-btn px-3.5 py-2 text-xs font-extrabold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border-b-4 border-rose-200 dark:border-rose-800 rounded-2xl flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -2213,14 +2267,7 @@ export default function App() {
               }
               wsRef.current = null;
             }
-            setSettingsOpen(false);
-            setTutorialOpen(false);
-            setDailyMarketOpen(false);
-            setShipyardState({ open: false, tab: 'buy', shipId: null });
-            setPortModalState({ open: false, portId: null, section: 'ports' });
-            setPartyModalOpen(false);
-            setSidebarTab('route');
-            setMobilePane('map');
+            resetUiStateToDefaults();
             setSelectedShipId(null);
             setSelectedPortId(null);
             setToken(null);

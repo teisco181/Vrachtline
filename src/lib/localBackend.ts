@@ -4351,6 +4351,44 @@ export function importCloudUser(
   };
 }
 
+export function restoreCloudSessionUser(
+  uid: string,
+  email: string | null,
+  saved: string | null,
+  sessionMatches: boolean
+) {
+  const store = loadStore();
+  const existingUser = store.users[uid];
+  const fallbackName = email ? email.split('@')[0] || 'Kapitein' : 'Kapitein';
+  const username = existingUser?.username || fallbackName;
+
+  if (existingUser && (sessionMatches || !saved)) {
+    advanceCompany(existingUser.company, Date.now());
+    store.activeUserId = uid;
+    const rawPartyCode = store.userPartyMap[uid] ?? null;
+    const activePartyCode = rawPartyCode && rawPartyCode !== '__CREATING__' ? rawPartyCode : null;
+    setActiveCloudPartyContext(activePartyCode, existingUser.username);
+    saveStore(store);
+
+    return {
+      token: `local-token-${uid}`,
+      user: { id: uid, username: existingUser.username },
+      company: existingUser.company,
+      party: null,
+      activePartyCode,
+      weatherCells: store.weatherCells,
+      portMarkets: buildPortMarkets(store.weatherCells),
+      isLocalMode: true as const,
+    };
+  }
+
+  if (saved) {
+    return importCloudUser(uid, username, '', `${username} Rederij`, saved);
+  }
+
+  return null;
+}
+
 export function enterCloudPartyLocal(
   userId: string,
   code: string,

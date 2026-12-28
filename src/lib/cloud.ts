@@ -5,6 +5,8 @@ import {
   signInWithEmailAndPassword,
   signOut,
   deleteUser,
+  onAuthStateChanged,
+  type User,
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -41,7 +43,20 @@ const app = initializeApp({
 });
 const auth = getAuth(app);
 const db = getFirestore(app);
-const SESSION = Math.random().toString(36).slice(2);
+
+const DEVICE_SESSION_KEY = 'vrachtline_device_session';
+function getOrCreateDeviceSession(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_SESSION_KEY);
+    if (existing && /^[a-z0-9]{6,32}$/i.test(existing)) return existing;
+    const fresh = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(DEVICE_SESSION_KEY, fresh);
+    return fresh;
+  } catch {
+    return Math.random().toString(36).slice(2);
+  }
+}
+const SESSION = getOrCreateDeviceSession();
 
 export const SYNC_MS = 30000;
 export const PARTY_SYNC_MS = 5000;
@@ -64,6 +79,25 @@ export interface CloudMemberDoc extends PartyMemberSummary {
   updatedAtMs: number;
 }
 
+function waitForAuthUser(): Promise<User | null> {
+  if (typeof auth.authStateReady === 'function') {
+    return auth.authStateReady().then(() => auth.currentUser);
+  }
+  return new Promise((resolve) => {
+    const unsub = onAuthStateChanged(
+      auth,
+      (user) => {
+        unsub();
+        resolve(user);
+      },
+      () => {
+        unsub();
+        resolve(null);
+      }
+    );
+  });
+}
+
 export async function cloudSignIn(mode: 'login' | 'register', username: string, password: string) {
   const email = `${username.toLowerCase()}@vrachtline.example`;
   const fn = mode === 'login' ? signInWithEmailAndPassword : createUserWithEmailAndPassword;
@@ -74,6 +108,48 @@ export async function cloudSignIn(mode: 'login' | 'register', username: string, 
   activeUid = user.uid;
   activeUsername = username;
   return { uid: user.uid, saved: (snap.data()?.data as string) ?? null };
+}
+
+export async function cloudRestoreSession(): Promise<{
+  uid: string;
+  email: string | null;
+  saved: string | null;
+  sessionMatches: boolean;
+} | null> {
+  const user = await waitForAuthUser();
+  if (!user) return null;
+
+  const ref = doc(db, 'saves', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    const remoteSession = snap.data()?.session as string | undefined;
+    const sessionMatches = remoteSession === SESSION;
+    if (!sessionMatches) {
+      await setDoc(ref, { session: SESSION }, { merge: true }).catch(() => {});
+    }
+    activeUid = user.uid;
+    if (user.email) {
+      activeUsername = user.email.split('@')[0] || activeUsername;
+    }
+    return {
+      uid: user.uid,
+      email: user.email,
+      saved: (snap.data()?.data as string) ?? null,
+      sessionMatches,
+    };
+  } catch (err) {
+    console.warn('Cloud session restore offline fallback:', err);
+    activeUid = user.uid;
+    if (user.email) {
+      activeUsername = user.email.split('@')[0] || activeUsername;
+    }
+    return {
+      uid: user.uid,
+      email: user.email,
+      saved: null,
+      sessionMatches: true,
+    };
+  }
 }
 
 export const isSyncing = (uid: string) => uid === activeUid;
@@ -587,6 +663,11 @@ document.addEventListener('visibilitychange', () => {
     flush();
     flushPartyMember();
   }
+});
+
+window.addEventListener('pagehide', () => {
+  flush();
+  flushPartyMember();
 });
 
 export async function cloudLogout() {
