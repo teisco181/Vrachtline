@@ -4,11 +4,14 @@ import oilRigIconUrl from '../assets/oil_rig_icon.svg';
 import {
   type BuiltPort,
   computePortOccupancy,
+  FUEL_BOAT_MAX_RANGE_NM,
   FUEL_STATION_BUILD_COST,
+  type FuelBoat,
   type FuelStation,
   getAllFuelStations,
   getAllOilRigs,
   getAllPorts,
+  getFuelBoatWorldPosition,
   getLocationById,
   getRemainingRigFoodQuota,
   interpolateShipPosition,
@@ -50,6 +53,7 @@ interface WorldMap2DProps {
   customPorts: PortCity[];
   customRigs: OilRig[];
   customFuelStations: FuelStation[];
+  fuelBoats?: FuelBoat[];
   rigFoodTracker: Record<string, RigFoodTrackerEntry>;
   selectedShipId: string | null;
   selectedPortId: string | null;
@@ -211,6 +215,7 @@ export function WorldMap2D({
   onSelectShip,
   labelSettings = DEFAULT_MAP_LABEL_SETTINGS,
   highlightAllRoutes = false,
+  fuelBoats = [],
 }: WorldMap2DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -363,6 +368,7 @@ export function WorldMap2D({
     hoveredFuelBuildCheck,
     labelSettings,
     highlightAllRoutes,
+    fuelBoats,
   });
   latestPropsRef.current = {
     ships,
@@ -385,6 +391,7 @@ export function WorldMap2D({
     hoveredFuelBuildCheck,
     labelSettings,
     highlightAllRoutes,
+    fuelBoats,
   };
 
   // Web Mercator projection helpers using a specific camera snapshot (single map, no infinite wrap)
@@ -738,6 +745,7 @@ export function WorldMap2D({
         hoveredFuelBuildCheck: curHoveredFuelBuild,
         labelSettings: curLabels,
         highlightAllRoutes: curHighlightAllRoutes,
+        fuelBoats: curFuelBoats,
       } = latestPropsRef.current;
 
       // Map is strictly rendered in light atlas theme
@@ -1641,6 +1649,72 @@ export function WorldMap2D({
             ctx.strokeText(badgeText, pt.x, pt.y - 16);
             ctx.fillText(badgeText, pt.x, pt.y - 16);
           }
+          ctx.restore();
+        }
+      }
+
+      // 9b. Fuel boat range rings (around own fuel stations that have at least 1 fuel boat) & active fuel boats
+      if (curFuelBoats.length > 0) {
+        const stationIdsWithBoats = new Set(curFuelBoats.map((b) => b.stationId));
+        for (const st of curAllFuelStations) {
+          if (!st.isCustom || !stationIdsWithBoats.has(st.id)) continue;
+          const pts: [number, number][] = [];
+          const latRad = (st.lat * Math.PI) / 180;
+          const latDeg = FUEL_BOAT_MAX_RANGE_NM / 60;
+          const lonDeg = FUEL_BOAT_MAX_RANGE_NM / Math.max(12, 60 * Math.cos(latRad));
+          const steps = 48;
+          for (let i = 0; i <= steps; i++) {
+            const ang = (i / steps) * Math.PI * 2;
+            const pLat = Math.max(-80, Math.min(80, st.lat + Math.sin(ang) * latDeg));
+            const pLon = st.lon + Math.cos(ang) * lonDeg;
+            pts.push([pLon, pLat]);
+          }
+          ctx.save();
+          ctx.strokeStyle = 'rgba(234, 179, 8, 0.36)';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([6, 6]);
+          drawGeoPolyline(ctx, pts, width, height, cam);
+          ctx.restore();
+        }
+
+        for (const boat of curFuelBoats) {
+          if (!boat.mission) continue;
+          const m = boat.mission;
+          const st = curAllFuelStations.find((f) => f.id === boat.stationId);
+          const pos = getFuelBoatWorldPosition(boat, st);
+          if (!pos) continue;
+
+          const startCoord: [number, number] =
+            m.phase === 'outbound' ? [m.originLon, m.originLat] : [m.targetLon, m.targetLat];
+          const endCoord: [number, number] =
+            m.phase === 'outbound' ? [m.targetLon, m.targetLat] : [m.originLon, m.originLat];
+          ctx.save();
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 5]);
+          ctx.lineDashOffset = -(timeMs / 55);
+          drawGeoPolyline(ctx, [startCoord, endCoord], width, height, cam);
+          ctx.restore();
+
+          const bPt = projectWithCam(pos.lon, pos.lat, width, height, cam);
+          if (bPt.x < -40 || bPt.x > width + 40 || bPt.y < -40 || bPt.y > height + 40) continue;
+          ctx.save();
+          ctx.fillStyle = '#F59E0B';
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(bPt.x, bPt.y, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          const label = `${boat.name} (${Math.round(m.progress * 100)}%)`;
+          ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+          ctx.fillStyle = '#92400E';
+          ctx.strokeText(label, bPt.x, bPt.y - 11);
+          ctx.fillText(label, bPt.x, bPt.y - 11);
           ctx.restore();
         }
       }

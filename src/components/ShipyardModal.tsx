@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { ArrowUpCircle, Box, Check, ChevronDown, ChevronUp, Fuel, Gauge, Pencil, Plus, Shield, Ship, Trash2, X } from 'lucide-react';
+import { ArrowUpCircle, Box, Check, ChevronDown, ChevronUp, Fuel, Gauge, Pencil, Plus, Shield, Ship, Trash2, Wrench, X, Zap } from 'lucide-react';
 import {
   type BuiltPort,
   canPortHandleShip,
+  canUnlockSecondEngine,
   formatEur,
   type FuelStation,
   getContainerSlotCost,
@@ -11,9 +12,15 @@ import {
   getLocationById,
   getPortLigplaatsCounts,
   getPortLigplaatsen,
+  getSecondEngineCost,
+  getShipEngineTier,
   getShipFuelPerDay,
   getShipFuelPerKm,
   getShipMaxContainers,
+  getShipMaxOnboardCranes,
+  getShipMaxUpgradeLevel,
+  getShipOnboardCraneCost,
+  getShipOnboardCranes,
   getShipSellValue,
   getShipSizeLabel,
   getShipSpeedKmh,
@@ -22,6 +29,7 @@ import {
   getShipTotalGuards,
   getUpgradeCost,
   hasFreeLigplaatsAtPort,
+  SHIP_ONBOARD_CRANE_COSTS,
   NM_TO_KM,
   type OilRig,
   PlayerShip,
@@ -58,7 +66,7 @@ interface ShipyardModalProps {
 }
 
 const OTHER_UPGRADES: {
-  type: Exclude<UpgradeType, 'containers'>;
+  type: Exclude<UpgradeType, 'containers' | 'onboardCranes' | 'engineTier'>;
   label: string;
   effect: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -679,6 +687,75 @@ export function ShipyardModal({
                   );
                 })()}
 
+                {/* Extra Scheepskranen (Handimax max 1, Panamax & ULCV max 2) */}
+                {(() => {
+                  const maxCranes = getShipMaxOnboardCranes(activeShip.classId);
+                  const currentCranes = getShipOnboardCranes(activeShip);
+                  const nextCost = getShipOnboardCraneCost(activeShip);
+                  const dockedIdle =
+                    !activeShip.voyage && !activeShip.refuelDivert && activeShip.activity === 'idle';
+                  if (maxCranes <= 0) {
+                    return (
+                      <div className="px-4 py-3 rounded-xl bg-slate-50 dark:bg-[#0b1622] border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2.5">
+                        <Wrench className="w-4 h-4 text-slate-400 shrink-0" />
+                        <span>
+                          Extra scheepskranen zijn niet beschikbaar op een Kustvaarder (wel op Handimax: max 1, Panamax &amp; ULCV: max 2).
+                        </span>
+                      </div>
+                    );
+                  }
+                  const priceInfo =
+                    maxCranes === 1
+                      ? `1e kraan: ${formatEur(SHIP_ONBOARD_CRANE_COSTS[0])}`
+                      : `1e kraan: ${formatEur(SHIP_ONBOARD_CRANE_COSTS[0])} · 2e kraan: ${formatEur(SHIP_ONBOARD_CRANE_COSTS[1])}`;
+                  return (
+                    <div className="p-4 rounded-xl bg-sky-50/70 dark:bg-[#0b1622] border border-sky-300 dark:border-sky-500/40 space-y-3">
+                      <div className="flex items-start justify-between gap-4 flex-wrap">
+                        <div className="flex items-start gap-3">
+                          <Wrench className="w-5 h-5 text-sky-600 dark:text-sky-400 mt-0.5 shrink-0" />
+                          <div>
+                            <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                              <span>Extra Scheepskranen ({currentCranes} / {maxCranes})</span>
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                              Elke extra kraan helpt mee met ontladen (+1 container per minuut). {priceInfo}.
+                            </p>
+                            {!dockedIdle && nextCost !== null && (
+                              <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1">
+                                Schip moet stil aangemeerd liggen in een haven om een kraan te plaatsen.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {nextCost === null ? (
+                            <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                              Max ({maxCranes} {maxCranes === 1 ? 'kraan' : 'kranen'}) geplaatst
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!dockedIdle || balance < nextCost || busy}
+                              onClick={() => handleUpgrade('onboardCranes')}
+                              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-sky-500 hover:bg-sky-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              +1 Kraan · {formatEur(nextCost)}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-sky-500 dark:bg-sky-400 transition-all duration-300"
+                          style={{ width: `${Math.round((currentCranes / maxCranes) * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white mb-3">
                     Overige Scheepsupgrades{' '}
@@ -692,8 +769,12 @@ export function ShipyardModal({
                     {OTHER_UPGRADES.map((u) => {
                       const Icon = u.icon;
                       const spec = SHIP_CLASSES[activeShip.classId];
+                      const engineTier = getShipEngineTier(activeShip);
+                      const maxLvl = getShipMaxUpgradeLevel(activeShip.classId, u.type, engineTier);
                       const lvl = activeShip.upgrades[u.type];
-                      const isMax = lvl >= spec.maxUpgradeLevel;
+                      const isMax = lvl >= maxLvl;
+                      const isMotor2Track =
+                        engineTier >= 2 && (u.type === 'engine' || u.type === 'speed');
                       const cost = getUpgradeCost(activeShip, u.type);
                       const canUpgrade =
                         !activeShip.voyage &&
@@ -710,10 +791,12 @@ export function ShipyardModal({
                           <div className="flex items-start gap-3">
                             <Icon className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
                             <div>
-                              <div className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                              <div className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
                                 <span>{u.label}</span>
                                 <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                                  Niveau {lvl}/{spec.maxUpgradeLevel}
+                                  {isMotor2Track
+                                    ? `Motor 2 · ${Math.max(0, lvl - spec.maxUpgradeLevel)}/${spec.maxUpgradeLevel} (totaal ${lvl}/${maxLvl})`
+                                    : `Niveau ${lvl}/${maxLvl}`}
                                 </span>
                               </div>
                               <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -734,6 +817,57 @@ export function ShipyardModal({
                         </div>
                       );
                     })}
+
+                    {/* Motor 2 Upgrade Card (unlocked when both engine & speed are 6/6) */}
+                    {(() => {
+                      const engineTier = getShipEngineTier(activeShip);
+                      const unlocked = canUnlockSecondEngine(activeShip);
+                      const cost = getSecondEngineCost(activeShip.classId);
+                      const dockedIdle =
+                        !activeShip.voyage &&
+                        !activeShip.refuelDivert &&
+                        activeShip.activity === 'idle';
+                      if (engineTier >= 2) {
+                        return (
+                          <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-600/50 flex items-center gap-2.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                            <Zap className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span>
+                              Motor 2 actief (+15% vaarsnelheid) · 6 extra Motorefficiëntie- en 6 extra Romp &amp; Schroef-upgrades vrijgespeeld.
+                            </span>
+                          </div>
+                        );
+                      }
+                      if (!unlocked) return null;
+                      return (
+                        <div className="p-4 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border-2 border-emerald-400 dark:border-emerald-500/70 flex items-center justify-between gap-4 flex-wrap">
+                          <div className="flex items-start gap-3">
+                            <Zap className="w-5 h-5 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                            <div>
+                              <div className="text-sm font-bold text-slate-900 dark:text-white">
+                                Motorupgrade (Motor 2) vrijgespeeld!
+                              </div>
+                              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                                Maakt {activeShip.name} direct <strong>15% sneller</strong> en geeft weer <strong>6 Motorefficiëntie-</strong> en <strong>6 Romp &amp; Schroef-upgrades</strong>.
+                              </p>
+                              {!dockedIdle && (
+                                <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-1">
+                                  Schip moet stil aangemeerd liggen in een haven.
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!dockedIdle || balance < cost || busy}
+                            onClick={() => handleUpgrade('engineTier')}
+                            className="px-4 py-2.5 text-xs font-extrabold rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 text-slate-950 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border-b-2 border-emerald-700 disabled:border-transparent"
+                          >
+                            <Zap className="w-3.5 h-3.5" />
+                            <span>Motorupgrade · {formatEur(cost)}</span>
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

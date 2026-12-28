@@ -43,6 +43,7 @@ import {
   getRemainingRigFoodQuota,
   getRequiredDepthForSize,
   getShipContractCargoUsed,
+  getShipOnboardCranes,
   getShipFreeCargo,
   getShipFuelPerKm,
   getShipMaxContainers,
@@ -376,13 +377,19 @@ export function RoutePlannerPanel({
       : undefined;
     const builtHere = loc?.kind === 'port' ? builtPorts[loc.id] : undefined;
     const assignedStation = builtHere?.stations?.find((st) => st.id === ship.assignedStationId);
-    const activeCranes = loc?.rig
+    const portCranes = loc?.rig
       ? 6
       : builtHere
         ? assignedStation?.cranes || 1
         : loc?.port?.isSmallPort
           ? SMALL_PORT_CRANES
           : PUBLIC_PORT_CRANES;
+    const onboardCranes = ship.activity === 'unloading' ? getShipOnboardCranes(ship) : 0;
+    const activeCranes = portCranes + onboardCranes;
+    const craneDetailText =
+      onboardCranes > 0
+        ? `${activeCranes} kranen (${portCranes} haven + ${onboardCranes} schip)`
+        : `${activeCranes} ${activeCranes === 1 ? 'kraan' : 'kranen'}`;
     const pct = Math.round(ship.activityProgress * 100);
     const isQueued = ship.activity === 'queued_load' || ship.activity === 'queued_unload';
     const isLoad = ship.activity === 'queued_load' || ship.activity === 'loading';
@@ -429,12 +436,8 @@ export function RoutePlannerPanel({
             'Aangekomen! Wacht op een vrij compatibel losstation om te ontladen...'}
           {ship.activity === 'unloading' &&
             (actHoldUsed > 0
-              ? `Ontladen van ${dealContainers} deal-containers (${activeCranes} ${
-                  activeCranes === 1 ? 'kraan' : 'kranen'
-                } · totaal ${totalMinutes} min). Je ${actHoldUsed} eigen gekochte containers blijven aan boord voor verkoop in Markt & Handel.`
-              : `Ontladen van ${dealContainers} containers (${activeCranes} ${
-                  activeCranes === 1 ? 'kraan' : 'kranen'
-                } · totaal ${totalMinutes} min).`)}
+              ? `Ontladen van ${dealContainers} deal-containers (${craneDetailText} · totaal ${totalMinutes} min). Je ${actHoldUsed} eigen gekochte containers blijven aan boord voor verkoop in Markt & Handel.`
+              : `Ontladen van ${dealContainers} containers (${craneDetailText} · totaal ${totalMinutes} min).`)}
         </div>
 
         {!isQueued && (

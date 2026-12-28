@@ -27,7 +27,13 @@ export type WeatherType = 'clear' | 'tailwind' | 'fog' | 'storm' | 'typhoon';
 
 export type PartyMode = 'fresh_start' | 'keep_fleet';
 
-export type UpgradeType = 'containers' | 'engine' | 'speed' | 'security';
+export type UpgradeType =
+  | 'containers'
+  | 'engine'
+  | 'speed'
+  | 'security'
+  | 'onboardCranes'
+  | 'engineTier';
 
 export interface PortCity {
   id: string;
@@ -74,6 +80,8 @@ export interface ShipUpgrades {
   engine: number;
   speed: number;
   security: number;
+  onboardCranes?: number; // extra scheepskranen voor sneller ontladen (Handimax max 1, Panamax & ULCV max 2)
+  engineTier?: number; // 1 = standaardmotor, 2 = Motor 2 (+15% sneller + 6 extra engine & 6 extra speed upgrades)
 }
 
 export type SecurityAllocation = Record<ShipZoneId, number>;
@@ -115,6 +123,33 @@ export interface FuelStation {
   isCustom: boolean;
   pirateRiskZone?: boolean;
   description: string;
+  fuelBoatSlots?: number; // aantal gekochte ligplaatsen voor fuelboten (alleen eigen stations, max 3)
+}
+
+export interface FuelBoatMission {
+  targetShipId: string;
+  targetShipName: string;
+  phase: 'outbound' | 'returning';
+  originLon: number;
+  originLat: number;
+  targetLon: number;
+  targetLat: number;
+  distanceNm: number;
+  durationHours: number;
+  progress: number; // 0..1
+  startedAtMs: number;
+  fuelConsumedLiters: number;
+  deliveredLiters: number;
+  deliverCostEur: number;
+}
+
+export interface FuelBoat {
+  id: string;
+  name: string;
+  stationId: string; // ID van het eigen fuel station
+  propulsionFuelLiters: number; // aparte tank voor vaar fuel van de fuelboot zelf
+  cargoFuelLiters: number; // aparte bunkertank die wordt geleegd bij vrachtschepen
+  mission: FuelBoatMission | null;
 }
 
 export interface RigFoodTrackerEntry {
@@ -288,6 +323,7 @@ export interface CompanyState {
   simElapsedHours?: number; // verstreken speluren (elke 24u = nieuwe speldag)
   contracts?: ShippingContract[]; // actieve vrachtcontracten (max 3, opgeslagen in Firestore saves/{uid})
   nextContractAtMs?: number | null; // tijdstip voor volgende contract (null = gepauzeerd bij 3)
+  fuelBoats?: FuelBoat[]; // eigen fuelboten/tankboten bij eigen fuel stations (opgeslagen in saves/{uid})
   lastTickMs: number;
 }
 
@@ -454,6 +490,57 @@ export const OIL_RIG_FOOD_MAX_CONTAINERS = 120;
 export const OIL_RIG_FOOD_RESET_HOURS = 3;
 export const OIL_RIG_OIL_BUY_PRICE_PER_CONTAINER = 220;
 export const FUEL_STATION_BUILD_COST = 195000;
+
+export const FUEL_BOAT_SLOT_COST = 95_000;
+export const FUEL_BOAT_MAX_SLOTS_PER_STATION = 3;
+export const FUEL_BOAT_BUY_COST = 290_000;
+export const FUEL_BOAT_PROPULSION_CAPACITY_LITERS = 250_000;
+export const FUEL_BOAT_CARGO_CAPACITY_LITERS = 1_200_000;
+export const FUEL_BOAT_MAX_RANGE_NM = 900;
+export const FUEL_BOAT_SPEED_KNOTS = 60;
+export const FUEL_BOAT_FUEL_PER_NM = 85; // L/nm vaar fuel verbruik
+export const FUEL_BOAT_REFUEL_PRICE_PER_LITER = 0.4; // €0,40 per liter bijtanken tijdens reis
+export const FUEL_BOAT_FILL_PRICE_PER_LITER = OWNED_REFUEL_PRICE_PER_LITER; // €0,13/L bij eigen station
+
+export function getFuelBoatMissionMetrics(distanceNm: number): {
+  distanceNm: number;
+  durationHours: number;
+  oneWayFuelLiters: number;
+  roundTripFuelLiters: number;
+} {
+  const safeDist = Math.max(1, Number(distanceNm.toFixed(1)));
+  const durationHours = Math.max(0.08, Number((safeDist / FUEL_BOAT_SPEED_KNOTS).toFixed(2)));
+  const oneWayFuelLiters = Math.round(safeDist * FUEL_BOAT_FUEL_PER_NM);
+  return {
+    distanceNm: safeDist,
+    durationHours,
+    oneWayFuelLiters,
+    roundTripFuelLiters: oneWayFuelLiters * 2,
+  };
+}
+
+export function getFuelBoatWorldPosition(
+  boat: FuelBoat,
+  station: FuelStation | undefined
+): { lon: number; lat: number; headingDeg: number } | null {
+  if (boat.mission) {
+    const m = boat.mission;
+    const t = Math.max(0, Math.min(1, m.progress));
+    const fromLon = m.phase === 'outbound' ? m.originLon : m.targetLon;
+    const fromLat = m.phase === 'outbound' ? m.originLat : m.targetLat;
+    const toLon = m.phase === 'outbound' ? m.targetLon : m.originLon;
+    const toLat = m.phase === 'outbound' ? m.targetLat : m.originLat;
+    return interpolateShipPosition(
+      [
+        [fromLon, fromLat],
+        [toLon, toLat],
+      ],
+      t
+    );
+  }
+  if (!station) return null;
+  return { lon: station.lon, lat: station.lat, headingDeg: 0 };
+}
 
 export const PUBLIC_FUEL_STATIONS: FuelStation[] = [
   // Noord-Europa & Noord-Atlantische Oceaan (6)
@@ -1130,19 +1217,21 @@ export function canStationServeSize(stationLevel: PortTier, shipSize: ShipSizeCa
 export function computeStationWorkHours(
   containers: number,
   cranes: number,
-  isSmallPort = false
+  isSmallPort = false,
+  onboardCranes = 0
 ): number {
   const safeContainers = Math.max(1, Math.ceil(containers));
-  const safeCranes = isSmallPort ? SMALL_PORT_CRANES : Math.max(1, Math.floor(cranes));
+  const safeOnboard = Math.max(0, Math.floor(onboardCranes));
   if (isSmallPort) {
-    // Kleine haven: maar 1 kraan + extra wachttijd + trager laden/lossen
+    // Kleine haven: maar 1 havenkraan + extra wachttijd + trager laden/lossen (scheepskranen helpen mee)
     const minutes =
       SMALL_PORT_BASE_WAIT_MINUTES +
-      Math.ceil(safeContainers * SMALL_PORT_WORK_TIME_MULTIPLIER);
+      Math.ceil((safeContainers * SMALL_PORT_WORK_TIME_MULTIPLIER) / (1 + safeOnboard));
     return minutes / 60;
   }
+  const totalCranes = Math.max(1, Math.floor(cranes)) + safeOnboard;
   // 1 container duurt 1 minuut per kraan -> ceil(containers / kranen) minuten
-  const minutes = Math.max(1, Math.ceil(safeContainers / safeCranes));
+  const minutes = Math.max(1, Math.ceil(safeContainers / totalCranes));
   return minutes / 60;
 }
 
@@ -2025,9 +2114,49 @@ export function getShipFreeCargo(ship: PlayerShip): number {
   return Math.max(0, getShipMaxContainers(ship) - getShipUsedCargo(ship));
 }
 
+export const SHIP_SECOND_ENGINE_SPEED_MULTIPLIER = 1.15;
+
+export const SHIP_SECOND_ENGINE_COSTS: Record<ShipClassId, number> = {
+  coaster: 1_000_000,
+  handimax: 1_800_000,
+  panamax: 3_200_000,
+  ulcv: 5_500_000,
+};
+
+export function getShipEngineTier(ship: PlayerShip): 1 | 2 {
+  return (ship.upgrades?.engineTier ?? 1) >= 2 ? 2 : 1;
+}
+
+export function getShipMaxUpgradeLevel(
+  classId: ShipClassId,
+  type: 'engine' | 'speed' | 'security',
+  engineTier: 1 | 2 = 1
+): number {
+  const baseMax = SHIP_CLASSES[classId].maxUpgradeLevel;
+  if ((type === 'engine' || type === 'speed') && engineTier >= 2) {
+    return baseMax * 2;
+  }
+  return baseMax;
+}
+
+export function canUnlockSecondEngine(ship: PlayerShip): boolean {
+  const spec = SHIP_CLASSES[ship.classId];
+  return (
+    getShipEngineTier(ship) < 2 &&
+    ship.upgrades.engine >= spec.maxUpgradeLevel &&
+    ship.upgrades.speed >= spec.maxUpgradeLevel
+  );
+}
+
+export function getSecondEngineCost(classId: ShipClassId): number {
+  return SHIP_SECOND_ENGINE_COSTS[classId] ?? 1_000_000;
+}
+
 export function getShipSpeedKnots(ship: PlayerShip): number {
   const spec = SHIP_CLASSES[ship.classId];
-  return Number((spec.baseSpeedKnots + ship.upgrades.speed * 1.5).toFixed(1));
+  const baseWithUpgrades = spec.baseSpeedKnots + ship.upgrades.speed * 1.5;
+  const tierMult = getShipEngineTier(ship) >= 2 ? SHIP_SECOND_ENGINE_SPEED_MULTIPLIER : 1;
+  return Number((baseWithUpgrades * tierMult).toFixed(1));
 }
 
 export function getShipTankCapacity(ship: PlayerShip): number {
@@ -2074,9 +2203,40 @@ export function getContainerSlotsBatchCost(ship: PlayerShip, count: number): num
   return total;
 }
 
+export const SHIP_MAX_ONBOARD_CRANES: Record<ShipClassId, number> = {
+  coaster: 0,
+  handimax: 1,
+  panamax: 2,
+  ulcv: 2,
+};
+
+export const SHIP_ONBOARD_CRANE_COSTS = [1_500_000, 3_000_000] as const;
+
+export function getShipMaxOnboardCranes(classId: ShipClassId): number {
+  return SHIP_MAX_ONBOARD_CRANES[classId] ?? 0;
+}
+
+export function getShipOnboardCranes(ship: PlayerShip): number {
+  const max = getShipMaxOnboardCranes(ship.classId);
+  return Math.max(0, Math.min(max, Math.floor(ship.upgrades?.onboardCranes || 0)));
+}
+
+export function getShipOnboardCraneCost(ship: PlayerShip): number | null {
+  const current = getShipOnboardCranes(ship);
+  const max = getShipMaxOnboardCranes(ship.classId);
+  if (current >= max) return null;
+  return SHIP_ONBOARD_CRANE_COSTS[current] ?? null;
+}
+
 export function getUpgradeCost(ship: PlayerShip, type: UpgradeType): number {
   if (type === 'containers') {
     return getContainerSlotCost(ship, 0);
+  }
+  if (type === 'onboardCranes') {
+    return getShipOnboardCraneCost(ship) ?? 0;
+  }
+  if (type === 'engineTier') {
+    return getSecondEngineCost(ship.classId);
   }
   const spec = SHIP_CLASSES[ship.classId];
   const lvl = ship.upgrades[type];
@@ -2522,6 +2682,8 @@ export function createStarterShip(
       engine: 0,
       speed: 0,
       security: 0,
+      onboardCranes: 0,
+      engineTier: 1,
     },
     securityZones: {
       bow: 0,
@@ -2555,6 +2717,7 @@ export function createInitialCompanyState(companyName: string): CompanyState {
     customPorts: [],
     customRigs: [],
     customFuelStations: [],
+    fuelBoats: [],
     rigFoodTracker: {},
     ownedRefuelStations: {},
     standplaatsen: {

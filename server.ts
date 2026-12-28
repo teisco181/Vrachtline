@@ -2824,7 +2824,10 @@ app.post('/api/game/ship/upgrade', requireAuth, (req: AuthedRequest, res: Respon
     return;
   }
 
-  const typedUpgrade = upgradeType as Exclude<UpgradeType, 'containers'>;
+  const typedUpgrade = upgradeType as Exclude<
+    UpgradeType,
+    'containers' | 'onboardCranes' | 'engineTier'
+  >;
   const currentLvl = ship.upgrades[typedUpgrade];
   if (currentLvl >= spec.maxUpgradeLevel) {
     res.status(400).json({ error: 'Maximaal upgrade-level bereikt.' });

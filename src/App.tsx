@@ -9,6 +9,7 @@ import {
   ClipboardList,
   Coins,
   Compass,
+  Fuel,
   LogOut,
   Map as MapIcon,
   Moon,
@@ -76,6 +77,9 @@ const DailyMarketModal = lazy(() =>
 const ContractsModal = lazy(() =>
   import('./components/ContractsModal').then((m) => ({ default: m.ContractsModal }))
 );
+const FuelBoatsModal = lazy(() =>
+  import('./components/FuelBoatsModal').then((m) => ({ default: m.FuelBoatsModal }))
+);
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
@@ -112,6 +116,7 @@ const EMPTY_BUILT_PORTS: CompanyState['ports'] = {};
 const EMPTY_PORTS: CompanyState['customPorts'] = [];
 const EMPTY_RIGS: CompanyState['customRigs'] = [];
 const EMPTY_FUELS: CompanyState['customFuelStations'] = [];
+const EMPTY_FUEL_BOATS: NonNullable<CompanyState['fuelBoats']> = [];
 const EMPTY_TRACKER: CompanyState['rigFoodTracker'] = {};
 
 interface SavedUiState {
@@ -232,6 +237,7 @@ export default function App() {
   const [partyModalOpen, setPartyModalOpen] = useState(initialUi.current.partyModalOpen);
   const [dailyMarketOpen, setDailyMarketOpen] = useState(false);
   const [contractsOpen, setContractsOpen] = useState(false);
+  const [fuelBoatsOpen, setFuelBoatsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [renamingShipId, setRenamingShipId] = useState<string | null>(null);
@@ -817,6 +823,22 @@ export default function App() {
     }
   };
 
+  const handleBuyFuelBoatSlot = async (stationId: string) => {
+    await apiPost('/api/game/fuelboat/slot/buy', { stationId });
+  };
+
+  const handleBuyFuelBoat = async (stationId: string, name: string) => {
+    await apiPost('/api/game/fuelboat/buy', { stationId, name });
+  };
+
+  const handleFillFuelBoat = async (boatId: string, tank: 'propulsion' | 'cargo' | 'both') => {
+    await apiPost('/api/game/fuelboat/fill', { boatId, tank });
+  };
+
+  const handleSendFuelBoat = async (boatId: string, targetShipId: string) => {
+    await apiPost('/api/game/fuelboat/send', { boatId, targetShipId });
+  };
+
   if (authChecking) {
     return (
       <div className="min-h-screen w-full bg-[#f4f7fa] dark:bg-[#09131d] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
@@ -1038,6 +1060,14 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => setFuelBoatsOpen(true)}
+            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-yellow-400 hover:bg-yellow-300 text-slate-950 border-b-4 border-yellow-600 shadow-sm cursor-pointer"
+          >
+            <Fuel className="w-4 h-4" />
+            <span>Fuelboten ({company.fuelBoats?.length ?? 0})</span>
+          </button>
+          <button
+            type="button"
             onClick={() =>
               setShipyardState({ open: true, tab: 'buy', shipId: selectedShip?.id || null })
             }
@@ -1214,6 +1244,7 @@ export default function App() {
             customPorts={company.customPorts || EMPTY_PORTS}
             customRigs={company.customRigs || EMPTY_RIGS}
             customFuelStations={company.customFuelStations || EMPTY_FUELS}
+            fuelBoats={company.fuelBoats || EMPTY_FUEL_BOATS}
             rigFoodTracker={company.rigFoodTracker || EMPTY_TRACKER}
             selectedShipId={selectedShip?.id || null}
             selectedPortId={selectedPortId}
@@ -2057,6 +2088,29 @@ export default function App() {
             setMobilePane('panel');
           }}
           onClose={() => setContractsOpen(false)}
+        />
+      )}
+
+      {fuelBoatsOpen && (
+        <FuelBoatsModal
+          balance={company.balance}
+          customFuelStations={company.customFuelStations || EMPTY_FUELS}
+          fuelBoats={company.fuelBoats || EMPTY_FUEL_BOATS}
+          ships={company.ships}
+          onClose={() => setFuelBoatsOpen(false)}
+          onStartFuelBuild={() => {
+            setFuelBuildMode(true);
+            setCoastalBuildMode(false);
+            setRigBuildMode(false);
+            setPendingCoastPoint(null);
+            setPendingRigPoint(null);
+            setPendingFuelPoint(null);
+            setMobilePane('map');
+          }}
+          onBuySlot={handleBuyFuelBoatSlot}
+          onBuyBoat={handleBuyFuelBoat}
+          onFillBoat={handleFillFuelBoat}
+          onSendBoat={handleSendFuelBoat}
         />
       )}
 
