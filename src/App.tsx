@@ -5,6 +5,7 @@ import {
   Award,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronLeft,
   ClipboardList,
   Coins,
@@ -253,6 +254,26 @@ export default function App() {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(initialUi.current.sidebarTab);
   const [mobilePane, setMobilePane] = useState<'map' | 'panel'>(initialUi.current.mobilePane);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [desktopMenuOpen, setDesktopMenuOpen] = useState(false);
+  const desktopMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!desktopMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (desktopMenuRef.current && !desktopMenuRef.current.contains(e.target as Node)) {
+        setDesktopMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDesktopMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [desktopMenuOpen]);
 
   const [shipyardState, setShipyardState] = useState<{
     open: boolean;
@@ -1018,10 +1039,10 @@ export default function App() {
 
   return (
     <div className="h-[100dvh] w-full flex flex-col bg-[#e8f4fb] dark:bg-[#0d1c2e] text-slate-900 dark:text-sky-50 overflow-hidden transition-colors">
-      {/* Playful Harbor Game Header (compact single row on phone, exact original on desktop) */}
-      <header className="w-full px-3 sm:px-5 py-1.5 lg:py-2 border-b-2 border-sky-200 dark:border-sky-800/80 bg-white/95 dark:bg-[#11243a]/95 backdrop-blur-sm flex flex-row items-center justify-between gap-2 lg:gap-3 shrink-0 shadow-[0_4px_16px_rgba(14,74,116,0.08)]">
-        {/* Brand Crest */}
-        <div className="flex items-center justify-between gap-2 lg:shrink-0 min-w-0">
+      {/* Header: untouched compact single row on phone; unified calm 56px bar on laptop/desktop */}
+      <header className="relative z-30 w-full px-3 sm:px-5 lg:px-5 py-1.5 lg:py-0 lg:h-14 border-b-2 lg:border-b border-sky-200 lg:border-slate-200/90 dark:border-sky-800/80 lg:dark:border-slate-800 bg-white/95 dark:bg-[#0f1f32]/95 backdrop-blur-md flex flex-row items-center justify-between gap-2 lg:gap-4 shrink-0 shadow-[0_4px_16px_rgba(14,74,116,0.08)] lg:shadow-[0_1px_8px_rgba(15,23,42,0.05)]">
+        {/* Left: Brand Crest + Desktop live inline status */}
+        <div className="flex items-center gap-3 lg:shrink-0 min-w-0">
           <button
             type="button"
             onClick={() => {
@@ -1031,19 +1052,64 @@ export default function App() {
             }}
             className="flex items-center gap-2 shrink-0 cursor-pointer group min-h-[40px] lg:min-h-0"
           >
-            <div className="w-8 h-8 lg:w-10 lg:h-10 rounded-xl lg:rounded-2xl bg-amber-400 border-b-4 border-amber-600 flex items-center justify-center shadow-sm group-hover:-rotate-6 transition-transform">
-              <Anchor className="w-4 h-4 lg:w-5 lg:h-5 text-slate-950" />
+            <div className="w-8 h-8 rounded-xl bg-amber-400 lg:bg-sky-950 lg:dark:bg-amber-400 border-b-4 lg:border-b-0 border-amber-600 flex items-center justify-center shadow-sm group-hover:-rotate-6 lg:group-hover:rotate-0 transition-transform">
+              <Anchor className="w-4 h-4 text-slate-950 lg:text-amber-300 lg:dark:text-slate-950" />
             </div>
             <span
-              className="text-lg lg:text-2xl font-bold tracking-tight text-sky-950 dark:text-white leading-none whitespace-nowrap"
+              className="text-lg font-bold tracking-tight text-sky-950 dark:text-white leading-none whitespace-nowrap"
               style={{ fontFamily: 'var(--font-display)' }}
             >
               Vrachtline
             </span>
           </button>
+
+          {/* Desktop inline key stats (clean unboxed typography, no duplicate HUD bar!) */}
+          <div className="hidden lg:flex items-center gap-2.5 pl-3 border-l border-slate-200 dark:border-slate-700/80 text-xs tabular-nums whitespace-nowrap">
+            <span className="font-extrabold text-emerald-700 dark:text-emerald-400">
+              {formatEur(company.balance)}
+            </span>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+            {(() => {
+              const rp = getRankProgress(company.xp || 0);
+              return (
+                <button
+                  type="button"
+                  onClick={() => setRanksOpen(true)}
+                  className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200 hover:text-sky-950 dark:hover:text-white font-bold cursor-pointer transition-colors"
+                  title={`${rp.current.title} · ${rp.xp.toLocaleString('nl-NL')} XP (klik voor rangen)`}
+                >
+                  <span
+                    className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1 rounded-md text-[10px] font-extrabold text-white"
+                    style={{ backgroundColor: rp.current.badgeColor }}
+                  >
+                    {rp.current.level}
+                  </span>
+                  <span className="hidden xl:inline">{rp.current.title}</span>
+                  <span className="hidden 2xl:inline-block w-12 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                    <span
+                      className="block h-full rounded-full"
+                      style={{ width: `${rp.pct}%`, backgroundColor: rp.current.badgeColor }}
+                    />
+                  </span>
+                </button>
+              );
+            })()}
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+            <span className="font-semibold text-slate-600 dark:text-slate-300">
+              Dag {getGameDayNumber(company.simElapsedHours || 0)}
+            </span>
+            {party && (
+              <>
+                <span className="text-slate-300 dark:text-slate-700 hidden xl:inline" aria-hidden="true">·</span>
+                <span className="hidden xl:inline font-semibold text-pink-700 dark:text-pink-300 max-w-[120px] truncate">
+                  {party.name}
+                </span>
+              </>
+            )}
+          </div>
         </div>
 
-        {/* Phone-only compact status bar (balance, rank, alarm) */}
+        {/* Phone-only compact status bar (balance, rank, alarm) — UNCHANGED */}
         <div className="flex items-center gap-1.5 lg:hidden shrink-0">
           <button
             type="button"
@@ -1069,280 +1135,261 @@ export default function App() {
           )}
         </div>
 
-        {/* Zone 2: Chunky Colorful Game Menu Buttons (Desktop only — phone uses bottom bar & menu sheet) */}
-        <nav className="hidden lg:flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5 lg:py-1 -mx-1 px-1">
-          <button
-            type="button"
-            onClick={() => {
-              setSidebarTab('route');
-              setMobilePane('panel');
-            }}
-            className={`playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border-b-4 ${
-              sidebarTab === 'route'
-                ? 'bg-amber-400 text-slate-950 border-amber-600 shadow-sm'
-                : 'bg-amber-50 dark:bg-[#17304c] text-amber-900 dark:text-amber-200 border-amber-200 dark:border-sky-800 hover:bg-amber-100 dark:hover:bg-[#1e3e61]'
-            }`}
-          >
-            <Compass className="w-4 h-4" />
-            <span>Route</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSidebarTab('routes');
-              setMobilePane('panel');
-            }}
-            className={`playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer border-b-4 ${
-              sidebarTab === 'routes'
-                ? 'bg-cyan-400 text-slate-950 border-cyan-600 shadow-sm'
-                : 'bg-cyan-50 dark:bg-[#17304c] text-cyan-900 dark:text-cyan-200 border-cyan-200 dark:border-sky-800 hover:bg-cyan-100 dark:hover:bg-[#1e3e61]'
-            }`}
-          >
-            <Navigation className="w-4 h-4" />
-            <span>Routes ({company.ships.filter((s) => Boolean(s.voyage)).length})</span>
-          </button>
+        {/* Center: Clean unified desktop workspace actions (no rainbow clutter, zero overflow!) */}
+        <nav
+          aria-label="Hoofdmenu"
+          className="hidden lg:flex items-center gap-0.5 p-1 rounded-xl bg-slate-100/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 shrink-0"
+        >
           <button
             type="button"
             onClick={() =>
               setPortModalState({ open: true, portId: selectedPortId, section: 'ports' })
             }
-            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-emerald-400 hover:bg-emerald-300 text-slate-950 border-b-4 border-emerald-600 shadow-sm cursor-pointer"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#17304c] hover:text-sky-950 dark:hover:text-white hover:shadow-xs transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Anchor className="w-4 h-4" />
-            <span>Havens ({Object.keys(company.ports || {}).length})</span>
+            <Anchor className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>Havens</span>
+            <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-400 tabular-nums">
+              {Object.keys(company.ports || {}).length}
+            </span>
           </button>
           <button
             type="button"
             onClick={() => setDailyMarketOpen(true)}
-            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-orange-400 hover:bg-orange-300 text-slate-950 border-b-4 border-orange-600 shadow-sm cursor-pointer"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#17304c] hover:text-sky-950 dark:hover:text-white hover:shadow-xs transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <TrendingUp className="w-4 h-4" />
+            <TrendingUp className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
             <span>Dagmarkt</span>
           </button>
           <button
             type="button"
             onClick={() => setContractsOpen(true)}
-            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-indigo-400 hover:bg-indigo-300 text-slate-950 border-b-4 border-indigo-600 shadow-sm cursor-pointer"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#17304c] hover:text-sky-950 dark:hover:text-white hover:shadow-xs transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <ClipboardList className="w-4 h-4" />
-            <span>Contracten ({company.contracts?.length ?? 0})</span>
+            <ClipboardList className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+            <span>Contracten</span>
+            <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-400 tabular-nums">
+              {company.contracts?.length ?? 0}
+            </span>
           </button>
           <button
             type="button"
             onClick={() => setFuelBoatsOpen(true)}
-            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-yellow-400 hover:bg-yellow-300 text-slate-950 border-b-4 border-yellow-600 shadow-sm cursor-pointer"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#17304c] hover:text-sky-950 dark:hover:text-white hover:shadow-xs transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Fuel className="w-4 h-4" />
-            <span>Fuelboten ({company.fuelBoats?.length ?? 0})</span>
+            <Fuel className="w-3.5 h-3.5 text-amber-500 dark:text-amber-300" />
+            <span>Fuelboten</span>
+            <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-400 tabular-nums">
+              {company.fuelBoats?.length ?? 0}
+            </span>
           </button>
           <button
             type="button"
             onClick={() =>
               setShipyardState({ open: true, tab: 'buy', shipId: selectedShip?.id || null })
             }
-            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-sky-400 hover:bg-sky-300 text-slate-950 border-b-4 border-sky-600 shadow-sm cursor-pointer"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-[#17304c] hover:text-sky-950 dark:hover:text-white hover:shadow-xs transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <Ship className="w-4 h-4" />
-            <span>Scheepswerf</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setAchievementsOpen(true)}
-            className="playful-btn relative px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-fuchsia-400 hover:bg-fuchsia-300 text-slate-950 border-b-4 border-fuchsia-600 shadow-sm cursor-pointer"
-          >
-            <Trophy className="w-4 h-4" />
-            <span>Prestaties</span>
-            {(() => {
-              const claimable = getAchievementSummary(company).claimableCount;
-              return claimable > 0 ? (
-                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-emerald-500 text-white text-[10px] font-extrabold tabular-nums shadow-xs">
-                  {claimable}
-                </span>
-              ) : null;
-            })()}
-          </button>
-          <button
-            type="button"
-            onClick={() => setPartyModalOpen(true)}
-            className={`playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 border-b-4 shadow-sm cursor-pointer ${
-              party
-                ? 'bg-pink-400 hover:bg-pink-300 text-slate-950 border-pink-600'
-                : 'bg-violet-100 dark:bg-violet-500/20 text-violet-900 dark:text-violet-200 border-violet-300 dark:border-violet-700 hover:bg-violet-200 dark:hover:bg-violet-500/30'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span>
-              {party
-                ? `Party · ${party.code}`
-                : joinedParties.length > 0
-                  ? `Party (${joinedParties.length})`
-                  : 'Party'}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-sky-50 dark:bg-[#17304c] text-sky-900 dark:text-sky-100 border-b-4 border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-[#1e3e61] cursor-pointer"
-          >
-            <Settings className="w-4 h-4" />
-            <span>Instellingen</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTutorialOpen(true)}
-            className="playful-btn px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-2xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-teal-400 hover:bg-teal-300 text-slate-950 border-b-4 border-teal-600 shadow-sm cursor-pointer"
-            title="Open de rondleiding & uitleg (altijd opnieuw te bekijken)"
-          >
-            <BookOpen className="w-4 h-4" />
-            <span>Tutorial</span>
+            <Ship className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+            <span>Werf</span>
           </button>
         </nav>
 
-        {/* Zone 3: Desktop Logout */}
-        <div className="hidden lg:block shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              if (isLocalMode) {
-                localLogout();
-              } else {
-                fetch('/api/auth/logout', {
-                  method: 'POST',
-                  credentials: 'include',
-                  headers: {
-                    'X-Requested-With': 'XMLHttpRequest',
-                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                  },
-                }).catch(() => {});
-              }
-              try {
-                localStorage.removeItem(UI_STATE_KEY);
-              } catch {
-                // ignore storage errors
-              }
-              setToken(null);
-              setUser(null);
-              setCompany(null);
-              setParty(null);
-              setActivePartyCode(null);
-              setJoinedParties([]);
-              memberColorsRef.current = {};
-              resetUiStateToDefaults();
-            }}
-            className="playful-btn px-3.5 py-2 text-xs font-extrabold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border-b-4 border-rose-200 dark:border-rose-800 rounded-2xl flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Uitloggen</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Playful Resource HUD Strip (Desktop only — phone shows full overview in bottom Menu sheet) */}
-      <div className="hidden lg:flex px-3 sm:px-5 py-1.5 sm:py-2 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-r from-sky-100/80 via-white/80 to-amber-50/80 dark:from-[#0f2238] dark:via-[#10253d] dark:to-[#132940] items-center justify-between gap-2 shrink-0 text-[11px] sm:text-xs tabular-nums">
-        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0">
-          <span
-            className="font-bold text-xs sm:text-sm text-sky-950 dark:text-white pr-0.5 hidden sm:inline"
-            style={{ fontFamily: 'var(--font-display)' }}
-          >
-            {company.companyName}
-          </span>
-          <span className="text-sky-300 dark:text-sky-700 hidden sm:inline" aria-hidden="true">·</span>
-          <span className="inline-flex items-center gap-1 font-extrabold text-emerald-700 dark:text-emerald-300 shrink-0">
-            <Coins className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500" />
-            {formatEur(company.balance)}
-          </span>
-          <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
-          <span className="inline-flex items-center gap-1 font-bold text-sky-800 dark:text-sky-200 shrink-0">
-            <Ship className="w-3.5 h-3.5 text-sky-500" />
-            {(() => {
-              const lpTot = getTotalCompanyLigplaatsen(company.ports || {});
-              return `${company.ships.length} ${company.ships.length === 1 ? 'schip' : 'schepen'} · ${lpTot.small + lpTot.medium + lpTot.large} ligpl.`;
-            })()}
-          </span>
-          <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
-          <span className="inline-flex items-center gap-1 font-bold text-amber-700 dark:text-amber-300 shrink-0">
-            <Star className="w-3.5 h-3.5 text-amber-500" />
-            {company.reputation}
-            <span className="hidden sm:inline"> sterren</span>
-          </span>
-          <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
-          {(() => {
-            const rp = getRankProgress(company.xp || 0);
-            return (
-              <button
-                type="button"
-                onClick={() => setRanksOpen(true)}
-                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-xl bg-white/90 dark:bg-[#17304c] border border-amber-300 dark:border-amber-600/70 hover:bg-amber-50 dark:hover:bg-[#1e3e61] font-extrabold text-sky-950 dark:text-white shrink-0 cursor-pointer transition"
-                title="Klik om alle rangen, XP en ontgrendelingen te bekijken"
-              >
-                <span
-                  className="inline-flex items-center justify-center w-4 h-4 rounded-md text-[9.5px] font-extrabold text-white"
-                  style={{ backgroundColor: rp.current.badgeColor }}
-                >
-                  {rp.current.level}
-                </span>
-                <span>{rp.current.title}</span>
-                <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-sky-300">
-                  <span className="w-12 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden inline-block">
-                    <span
-                      className="block h-full rounded-full"
-                      style={{ width: `${rp.pct}%`, backgroundColor: rp.current.badgeColor }}
-                    />
-                  </span>
-                  {rp.xp.toLocaleString('nl-NL')} XP
-                </span>
-              </button>
-            );
-          })()}
-          <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
-          <span className="font-extrabold text-orange-700 dark:text-orange-300 shrink-0">
-            Dag {getGameDayNumber(company.simElapsedHours || 0)}
-          </span>
-          {party && (
-            <>
-              <span className="text-sky-300 dark:text-sky-700" aria-hidden="true">·</span>
-              <span className="font-bold text-pink-700 dark:text-pink-300 shrink-0">
-                Party: {party.name}
-              </span>
-            </>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {/* Right: Alarm (conditional), Prestaties, Party, and clean Meer dropdown */}
+        <div className="hidden lg:flex items-center gap-2 shrink-0">
           {company.activeEvents.length > 0 && (
             <button
               type="button"
               onClick={() => setActiveEventModal(company.activeEvents[0])}
-              className="playful-btn px-2.5 sm:px-3 py-1 sm:py-1.5 bg-rose-500 hover:bg-rose-400 border-b-4 border-rose-700 text-white font-extrabold rounded-2xl flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="px-2.5 py-1.5 bg-rose-500 hover:bg-rose-600 text-white text-xs font-extrabold rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs transition-colors"
             >
-              <ShieldAlert className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <ShieldAlert className="w-3.5 h-3.5" />
               <span>
                 {company.activeEvents.length}{' '}
-                {company.activeEvents.length === 1 ? 'Alarm!' : 'Alarmen!'}
+                {company.activeEvents.length === 1 ? 'Alarm' : 'Alarmen'}
               </span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={toggleTheme}
-            className="playful-btn hidden lg:flex px-3 py-1.5 rounded-2xl border-2 border-sky-200 dark:border-sky-700 border-b-4 border-b-sky-300 dark:border-b-sky-900 bg-white dark:bg-[#17304c] text-sky-900 dark:text-sky-100 items-center gap-1.5 text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
-            title={theme === 'dark' ? 'Schakel naar zonnig thema' : 'Schakel naar avondthema'}
+            onClick={() => setAchievementsOpen(true)}
+            className="relative px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700/80 flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+            title="Bekijk prestaties"
           >
-            {theme === 'dark' ? (
-              <>
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
-                <span>Zonnig</span>
-              </>
-            ) : (
-              <>
-                <Moon className="w-3.5 h-3.5 text-indigo-500" />
-                <span>Avond</span>
-              </>
-            )}
+            <Trophy className="w-3.5 h-3.5 text-amber-500" />
+            <span>Prestaties</span>
+            {(() => {
+              const claimable = getAchievementSummary(company).claimableCount;
+              return claimable > 0 ? (
+                <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-white text-[10px] font-extrabold tabular-nums">
+                  {claimable}
+                </span>
+              ) : null;
+            })()}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setPartyModalOpen(true)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors border ${
+              party
+                ? 'bg-pink-500 hover:bg-pink-600 text-white border-pink-600'
+                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200/90 dark:border-slate-700/80'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>
+              {party
+                ? party.code
+                : joinedParties.length > 0
+                  ? `Party (${joinedParties.length})`
+                  : 'Party'}
+            </span>
+          </button>
+
+          <div ref={desktopMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setDesktopMenuOpen((v) => !v)}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700/80 flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
+              aria-expanded={desktopMenuOpen}
+              aria-haspopup="menu"
+            >
+              <span>Meer</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${desktopMenuOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {desktopMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-[#11243a] border border-slate-200 dark:border-slate-700 shadow-xl py-2 z-50"
+              >
+                {/* Company summary */}
+                <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800">
+                  <div
+                    className="text-sm font-bold text-sky-950 dark:text-white truncate"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    {company.companyName}
+                  </div>
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums flex items-center gap-1.5">
+                    <span>
+                      {(() => {
+                        const lpTot = getTotalCompanyLigplaatsen(company.ports || {});
+                        return `${company.ships.length} ${company.ships.length === 1 ? 'schip' : 'schepen'} · ${lpTot.small + lpTot.medium + lpTot.large} ligpl.`;
+                      })()}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
+                      <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                      {company.reputation}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="py-1 px-1.5 space-y-0.5 text-xs font-bold">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      setRanksOpen(true);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Award className="w-4 h-4 text-amber-500" />
+                    <span>Rangen &amp; XP</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      setSettingsOpen(true);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Settings className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                    <span>Instellingen</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      setTutorialOpen(true);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <BookOpen className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                    <span>Tutorial</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      toggleTheme();
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      {theme === 'dark' ? (
+                        <Sun className="w-4 h-4 text-amber-400" />
+                      ) : (
+                        <Moon className="w-4 h-4 text-indigo-500" />
+                      )}
+                      <span>Thema</span>
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-400">
+                      {theme === 'dark' ? 'Avond' : 'Zonnig'}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="pt-1 mt-1 px-1.5 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      if (isLocalMode) {
+                        localLogout();
+                      } else {
+                        fetch('/api/auth/logout', {
+                          method: 'POST',
+                          credentials: 'include',
+                          headers: {
+                            'X-Requested-With': 'XMLHttpRequest',
+                            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                          },
+                        }).catch(() => {});
+                      }
+                      try {
+                        localStorage.removeItem(UI_STATE_KEY);
+                      } catch {
+                        // ignore storage errors
+                      }
+                      setToken(null);
+                      setUser(null);
+                      setCompany(null);
+                      setParty(null);
+                      setActivePartyCode(null);
+                      setJoinedParties([]);
+                      memberColorsRef.current = {};
+                      resetUiStateToDefaults();
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-left text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Uitloggen</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      </header>
 
       {/* Main Split Viewport: Full-height toggle on phone, side-by-side on desktop */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
@@ -1459,13 +1506,13 @@ export default function App() {
           )}
         </div>
 
-        {/* Right Playful Command Sidebar (Full-screen tab on phone, right sidebar on desktop) */}
+        {/* Right Command Sidebar (Full-screen tab on phone, sleek refined panel on laptop/desktop) */}
         <aside
-          className={`w-full lg:w-[420px] flex-1 lg:flex-none border-t-2 lg:border-t-0 lg:border-l-2 border-sky-200 dark:border-sky-800 bg-[#fffef9] dark:bg-[#11243a] flex-col min-h-0 shrink-0 shadow-[-6px_0_24px_rgba(14,74,116,0.08)] ${
+          className={`w-full lg:w-[392px] flex-1 lg:flex-none border-t-2 lg:border-t-0 lg:border-l border-sky-200 lg:border-slate-200/90 dark:border-sky-800 lg:dark:border-slate-800 bg-[#fffef9] lg:bg-white dark:bg-[#0f1f32] flex-col min-h-0 shrink-0 shadow-[-6px_0_24px_rgba(14,74,116,0.08)] lg:shadow-none ${
             mobilePane === 'panel' ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          {/* Mobile panel title header with quick back-to-map button */}
+          {/* Mobile panel title header with quick back-to-map button — UNCHANGED */}
           <div className="lg:hidden px-3 py-2 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-sky-50/90 dark:bg-[#0f2238] flex items-center justify-between gap-2 shrink-0">
             <div className="min-w-0">
               <div className="text-sm font-extrabold text-sky-950 dark:text-white truncate">
@@ -1488,36 +1535,37 @@ export default function App() {
             </button>
           </div>
 
-          {/* Playful Dock Tabs (shown on desktop; mobile uses bottom bar) */}
-          <div className="hidden lg:block p-3 border-b-2 border-sky-200/80 dark:border-sky-800/80 bg-gradient-to-b from-sky-50 to-white dark:from-[#0f2238] dark:to-[#11243a] shrink-0">
-            <div className="grid grid-cols-4 gap-1 p-1.5 rounded-2xl bg-sky-100/80 dark:bg-[#0b1929] border-2 border-sky-200/80 dark:border-sky-800">
+          {/* Sleek segmented dock tabs on desktop (mobile uses bottom nav bar) */}
+          <div className="hidden lg:block px-3.5 pt-3 pb-2.5 border-b border-slate-100 dark:border-slate-800/80 shrink-0">
+            <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-slate-800/70">
               {(
                 [
                   { id: 'route', label: 'Route', icon: Compass },
-                  { id: 'routes', label: 'Routes', icon: Navigation },
+                  { id: 'routes', label: `Routes`, icon: Navigation, count: company.ships.filter((s) => Boolean(s.voyage)).length },
                   { id: 'fleet', label: 'Vloot', icon: Ship },
                   { id: 'logs', label: 'Journaal', icon: ScrollText },
-                ] as const
+                ] as { id: SidebarTab; label: string; icon: React.ComponentType<{ className?: string }>; count?: number }[]
               ).map((t) => {
                 const Icon = t.icon;
                 const active = sidebarTab === t.id;
-                const activeClass =
-                  t.id === 'routes'
-                    ? 'bg-cyan-400 text-slate-950 border-b-4 border-cyan-600 shadow-sm'
-                    : 'bg-amber-400 text-slate-950 border-b-4 border-amber-600 shadow-sm';
                 return (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => setSidebarTab(t.id)}
-                    className={`playful-btn py-2 px-1.5 text-[11px] font-extrabold rounded-xl flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                    className={`py-1.5 px-1.5 text-[11px] font-bold rounded-lg flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition-all ${
                       active
-                        ? activeClass
-                        : 'text-sky-800 dark:text-sky-200 hover:bg-white/70 dark:hover:bg-sky-900/40'
+                        ? 'bg-white dark:bg-[#17304c] text-sky-950 dark:text-white shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-sky-950 dark:hover:text-white'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{t.label}</span>
+                    {typeof t.count === 'number' && t.count > 0 && (
+                      <span className="text-[10px] font-extrabold text-cyan-600 dark:text-cyan-400 tabular-nums">
+                        {t.count}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1545,7 +1593,7 @@ export default function App() {
                           shipId: selectedShip?.id || null,
                         })
                       }
-                      className="playful-btn px-3 py-1 rounded-xl bg-sky-400 hover:bg-sky-300 border-b-2 border-sky-600 text-slate-950 font-extrabold cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800 font-bold transition-colors cursor-pointer"
                     >
                       + Nieuw schip
                     </button>
@@ -1553,7 +1601,7 @@ export default function App() {
                   <select
                     value={selectedShip?.id || ''}
                     onChange={(e) => setSelectedShipId(e.target.value)}
-                    className="w-full px-3 py-2.5 text-xs font-semibold bg-slate-50 dark:bg-[#09131d] border-2 border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-amber-400"
+                    className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-[#09131d] border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:border-sky-500"
                   >
                     {company.ships.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -1789,7 +1837,7 @@ export default function App() {
                     onClick={() =>
                       setShipyardState({ open: true, tab: 'buy', shipId: selectedShip?.id || null })
                     }
-                    className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 border-b-2 border-amber-600 text-slate-950 text-xs font-bold rounded-xl active:translate-y-[1px] cursor-pointer"
+                    className="px-3 py-1.5 bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 dark:hover:bg-sky-900/60 border border-sky-200/80 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-xs font-bold rounded-lg transition-colors cursor-pointer"
                   >
                     Scheepswerf
                   </button>
@@ -2021,7 +2069,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setPartyModalOpen(true)}
-                    className="playful-btn px-3 py-1 rounded-xl bg-pink-400 hover:bg-pink-300 border-b-2 border-pink-600 text-slate-950 text-xs font-extrabold flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors"
                   >
                     <Users className="w-3.5 h-3.5" />
                     <span>Party</span>
@@ -2030,12 +2078,12 @@ export default function App() {
                 {company.logs.map((entry) => (
                   <div
                     key={entry.id}
-                    className="p-3.5 rounded-2xl bg-sky-50/70 dark:bg-[#0e2035] border-2 border-sky-200/80 dark:border-sky-800/80 text-xs"
+                    className="p-3 rounded-xl bg-slate-50/90 dark:bg-[#0b1929] border border-slate-200/80 dark:border-slate-800 text-xs"
                   >
-                    <div className="text-[10px] font-bold text-sky-600 dark:text-sky-400 tabular-nums">
+                    <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 tabular-nums">
                       {new Date(entry.timestampMs).toLocaleTimeString('nl-NL')}
                     </div>
-                    <div className="text-slate-800 dark:text-sky-100 font-semibold mt-1 leading-snug">
+                    <div className="text-slate-700 dark:text-sky-100 font-semibold mt-0.5 leading-snug">
                       {entry.message}
                     </div>
                   </div>
