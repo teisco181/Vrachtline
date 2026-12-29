@@ -88,6 +88,31 @@ const MAX_ZOOM = 28;
 const DEFAULT_ZOOM = 0.9;
 const DEFAULT_PAN = { x: 0, y: 45 };
 
+// Station pictograms (oil rigs & coastal fuel stations) scale down as you zoom out and disappear below this threshold
+const STATION_ICON_HIDE_ZOOM = 1.4;
+const STATION_ICON_FADE_END_ZOOM = 1.9;
+const STATION_ICON_FULL_ZOOM = 2.8;
+
+function getStationIconMetrics(zoom: number): {
+  showIcon: boolean;
+  scale: number;
+  alpha: number;
+} {
+  if (zoom < STATION_ICON_HIDE_ZOOM) {
+    return { showIcon: false, scale: 0, alpha: 0 };
+  }
+  const scaleT = Math.min(
+    1,
+    (zoom - STATION_ICON_HIDE_ZOOM) / (STATION_ICON_FULL_ZOOM - STATION_ICON_HIDE_ZOOM)
+  );
+  const scale = 0.45 + 0.55 * scaleT;
+  const alpha = Math.min(
+    1,
+    (zoom - STATION_ICON_HIDE_ZOOM) / (STATION_ICON_FADE_END_ZOOM - STATION_ICON_HIDE_ZOOM)
+  );
+  return { showIcon: true, scale, alpha };
+}
+
 type MapCenterId = 'europe' | 'asia' | 'usa';
 
 const MAP_CENTER_KEY = 'vrachtline_map_center';
@@ -1176,6 +1201,8 @@ export function WorldMap2D({
         }
       }
 
+      const stationMetrics = getStationIconMetrics(cam.zoom);
+
       // 7b. Oil Rigs (boorplatformen op open water)
       for (const rig of curAllRigs) {
         const pt = projectWithCam(rig.lon, rig.lat, width, height, cam);
@@ -1183,31 +1210,60 @@ export function WorldMap2D({
 
         const isSelected = rig.id === curSelPortId;
         const dockedCount = curShips.filter((s) => !s.voyage && s.currentPortId === rig.id).length;
+        const keepCompactDot = isSelected || dockedCount > 0 || rig.isCustom;
+
+        if (!stationMetrics.showIcon) {
+          if (!keepCompactDot) continue;
+          if (isSelected) {
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 9, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(245, 158, 11, 0.28)';
+            ctx.fill();
+          }
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, isSelected ? 4.2 : 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = rig.isCustom ? '#F59E0B' : '#475569';
+          ctx.fill();
+          ctx.strokeStyle = isDark ? '#09131d' : '#FFFFFF';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          continue;
+        }
+
+        const iconScale = stationMetrics.scale;
+        const badgeRadius = 11.5 * iconScale;
+        const iconSize = 16 * iconScale;
+        const iconAlpha = isSelected || dockedCount > 0 ? Math.max(0.75, stationMetrics.alpha) : stationMetrics.alpha;
+
+        ctx.save();
+        ctx.globalAlpha = iconAlpha;
 
         if (isSelected) {
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 16, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, 16 * iconScale, 0, Math.PI * 2);
           ctx.fillStyle = 'rgba(245, 158, 11, 0.28)';
           ctx.fill();
         }
 
         // Circular badge under oil rig icon
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 11.5, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, badgeRadius, 0, Math.PI * 2);
         ctx.fillStyle = rig.isCustom ? '#FEF3C7' : 'rgba(255, 255, 255, 0.94)';
         ctx.fill();
         ctx.strokeStyle = rig.isCustom ? '#D97706' : '#0F172A';
-        ctx.lineWidth = rig.isCustom ? 2.1 : 1.5;
+        ctx.lineWidth = (rig.isCustom ? 2.1 : 1.5) * Math.max(0.65, iconScale);
         ctx.stroke();
 
         if (rigIconRef.current && rigIconRef.current.complete && rigIconRef.current.naturalWidth > 0) {
-          ctx.drawImage(rigIconRef.current, pt.x - 8, pt.y - 8, 16, 16);
+          ctx.drawImage(rigIconRef.current, pt.x - iconSize / 2, pt.y - iconSize / 2, iconSize, iconSize);
         } else {
-          drawOilRigGlyph(ctx, pt.x, pt.y, 16);
+          drawOilRigGlyph(ctx, pt.x, pt.y, iconSize);
         }
 
-        // Rig label (gated separately for own vs public oil rigs)
-        const showRigLabel = rig.isCustom ? curLabels.ownRigs : curLabels.publicRigs;
+        // Rig label (gated separately for own vs public oil rigs; hidden when far zoomed out)
+        const showRigLabel =
+          (cam.zoom >= 1.6 || isSelected || dockedCount > 0) &&
+          (rig.isCustom ? curLabels.ownRigs : curLabels.publicRigs);
         if (showRigLabel) {
           const quota = rig.isCustom ? null : getRemainingRigFoodQuota(rig.id, curFoodTracker);
           const shipTag = dockedCount > 0 ? ` · ${dockedCount}s` : '';
@@ -1217,15 +1273,16 @@ export function WorldMap2D({
               ? ` [${quota.remaining}/${quota.max}]`
               : '';
           const labelText = `${rig.name}${infoTag}${shipTag}`;
+          const labelOffset = badgeRadius + 2.5;
           ctx.font = rig.isCustom
             ? '700 10px "Plus Jakarta Sans", sans-serif'
             : '600 9.5px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'left';
           const textW = ctx.measureText(labelText).width;
           const box = {
-            x1: pt.x + 13,
+            x1: pt.x + labelOffset,
             y1: pt.y - 7,
-            x2: pt.x + 13 + textW + 8,
+            x2: pt.x + labelOffset + textW + 8,
             y2: pt.y + 7,
           };
           const overlaps =
@@ -1245,9 +1302,10 @@ export function WorldMap2D({
             ctx.strokeRect(box.x1, box.y1, textW + 6, 14);
 
             ctx.fillStyle = isSelected ? '#B45309' : rig.isCustom ? '#92400E' : '#1E293B';
-            ctx.fillText(labelText, pt.x + 16, pt.y + 2.5);
+            ctx.fillText(labelText, box.x1 + 3, pt.y + 2.5);
           }
         }
+        ctx.restore();
       }
 
       // 7c. Coastal Fuel Stations (brandstofstations aan het water)
@@ -1257,45 +1315,75 @@ export function WorldMap2D({
 
         const isSelected = fs.id === curSelPortId;
         const dockedCount = curShips.filter((s) => !s.voyage && s.currentPortId === fs.id).length;
+        const keepCompactDot = isSelected || dockedCount > 0 || fs.isCustom;
+
+        if (!stationMetrics.showIcon) {
+          if (!keepCompactDot) continue;
+          if (isSelected) {
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 9, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(16, 185, 129, 0.28)';
+            ctx.fill();
+          }
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, isSelected ? 4.2 : 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = fs.isCustom ? '#10B981' : '#0284C7';
+          ctx.fill();
+          ctx.strokeStyle = isDark ? '#09131d' : '#FFFFFF';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          continue;
+        }
+
+        const iconScale = stationMetrics.scale;
+        const badgeRadius = 11 * iconScale;
+        const iconSize = 16 * iconScale;
+        const iconAlpha = isSelected || dockedCount > 0 ? Math.max(0.75, stationMetrics.alpha) : stationMetrics.alpha;
+
+        ctx.save();
+        ctx.globalAlpha = iconAlpha;
 
         if (isSelected) {
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 16, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, 16 * iconScale, 0, Math.PI * 2);
           ctx.fillStyle = 'rgba(16, 185, 129, 0.28)';
           ctx.fill();
         }
 
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 11, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, badgeRadius, 0, Math.PI * 2);
         ctx.fillStyle = fs.isCustom ? '#D1FAE5' : 'rgba(255, 255, 255, 0.95)';
         ctx.fill();
         ctx.strokeStyle = fs.isCustom ? '#059669' : '#0284C7';
-        ctx.lineWidth = fs.isCustom ? 2.1 : 1.5;
+        ctx.lineWidth = (fs.isCustom ? 2.1 : 1.5) * Math.max(0.65, iconScale);
         ctx.stroke();
 
         if (fuelIconRef.current) {
-          ctx.drawImage(fuelIconRef.current, pt.x - 8, pt.y - 8, 16, 16);
+          ctx.drawImage(fuelIconRef.current, pt.x - iconSize / 2, pt.y - iconSize / 2, iconSize, iconSize);
         } else {
           ctx.fillStyle = '#0284C7';
-          ctx.fillRect(pt.x - 3, pt.y - 5, 6, 10);
+          ctx.fillRect(pt.x - 3 * iconScale, pt.y - 5 * iconScale, 6 * iconScale, 10 * iconScale);
         }
 
-        const showFuelLabel = fs.isCustom ? curLabels.ownFuelStations : curLabels.publicFuelStations;
+        const showFuelLabel =
+          (cam.zoom >= 1.6 || isSelected || dockedCount > 0) &&
+          (fs.isCustom ? curLabels.ownFuelStations : curLabels.publicFuelStations);
         if (showFuelLabel) {
           const shipTag = dockedCount > 0 ? ` · ${dockedCount}s` : '';
           const priceTag = fs.isCustom
             ? ` [Eigen €${OWNED_REFUEL_PRICE_PER_LITER.toFixed(2).replace('.', ',')}]`
             : ` [€${MAP_REFUEL_PRICE_PER_LITER.toFixed(2).replace('.', ',')}/L]`;
           const labelText = `${fs.name}${priceTag}${shipTag}`;
+          const labelOffset = badgeRadius + 2.5;
           ctx.font = fs.isCustom
             ? '700 10px "Plus Jakarta Sans", sans-serif'
             : '600 9.5px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'left';
           const textW = ctx.measureText(labelText).width;
           const box = {
-            x1: pt.x + 13,
+            x1: pt.x + labelOffset,
             y1: pt.y - 7,
-            x2: pt.x + 13 + textW + 8,
+            x2: pt.x + labelOffset + textW + 8,
             y2: pt.y + 7,
           };
           const overlaps =
@@ -1315,9 +1403,10 @@ export function WorldMap2D({
             ctx.strokeRect(box.x1, box.y1, textW + 6, 14);
 
             ctx.fillStyle = isSelected ? '#047857' : fs.isCustom ? '#065F46' : '#0369A1';
-            ctx.fillText(labelText, pt.x + 16, pt.y + 2.5);
+            ctx.fillText(labelText, box.x1 + 3, pt.y + 2.5);
           }
         }
+        ctx.restore();
       }
 
       // 7d. Coastal port build mode preview pin
@@ -1444,46 +1533,60 @@ export function WorldMap2D({
           }
 
           // Party friend's custom oil rigs
-          for (const fr of member.rigs || []) {
-            const pt = projectWithCam(fr.lon, fr.lat, width, height, cam);
-            if (pt.x < -30 || pt.x > width + 30 || pt.y < -30 || pt.y > height + 30) continue;
-            ctx.beginPath();
-            ctx.arc(pt.x, pt.y, 9, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-            ctx.fill();
-            ctx.strokeStyle = member.color;
-            ctx.lineWidth = 1.8;
-            ctx.stroke();
-            if (rigIconRef.current && rigIconRef.current.complete && rigIconRef.current.naturalWidth > 0) {
-              ctx.drawImage(rigIconRef.current, pt.x - 6, pt.y - 6, 12, 12);
-            } else {
-              drawOilRigGlyph(ctx, pt.x, pt.y, 12);
-            }
-            if (fLabels.rigs) {
-              ctx.font = '600 9.5px "Plus Jakarta Sans", sans-serif';
-              ctx.fillStyle = member.color;
-              ctx.textAlign = 'left';
-              ctx.fillText(`${member.username}: ${fr.name}`, pt.x + 12, pt.y + 3);
-            }
-          }
+          if (stationMetrics.showIcon) {
+            const fScale = stationMetrics.scale;
+            const fRadius = 9 * fScale;
+            const fIconSize = 12 * fScale;
 
-          // Party friend's custom fuel stations
-          for (const ff of member.fuelStations || []) {
-            const pt = projectWithCam(ff.lon, ff.lat, width, height, cam);
-            if (pt.x < -30 || pt.x > width + 30 || pt.y < -30 || pt.y > height + 30) continue;
-            ctx.beginPath();
-            ctx.arc(pt.x, pt.y, 9, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-            ctx.fill();
-            ctx.strokeStyle = member.color;
-            ctx.lineWidth = 1.8;
-            ctx.stroke();
-            if (fuelIconRef.current) ctx.drawImage(fuelIconRef.current, pt.x - 6, pt.y - 6, 12, 12);
-            if (fLabels.fuelStations) {
-              ctx.font = '600 9.5px "Plus Jakarta Sans", sans-serif';
-              ctx.fillStyle = member.color;
-              ctx.textAlign = 'left';
-              ctx.fillText(`${member.username}: ${ff.name}`, pt.x + 12, pt.y + 3);
+            for (const fr of member.rigs || []) {
+              const pt = projectWithCam(fr.lon, fr.lat, width, height, cam);
+              if (pt.x < -30 || pt.x > width + 30 || pt.y < -30 || pt.y > height + 30) continue;
+              ctx.save();
+              ctx.globalAlpha = stationMetrics.alpha;
+              ctx.beginPath();
+              ctx.arc(pt.x, pt.y, fRadius, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+              ctx.fill();
+              ctx.strokeStyle = member.color;
+              ctx.lineWidth = 1.8 * Math.max(0.65, fScale);
+              ctx.stroke();
+              if (rigIconRef.current && rigIconRef.current.complete && rigIconRef.current.naturalWidth > 0) {
+                ctx.drawImage(rigIconRef.current, pt.x - fIconSize / 2, pt.y - fIconSize / 2, fIconSize, fIconSize);
+              } else {
+                drawOilRigGlyph(ctx, pt.x, pt.y, fIconSize);
+              }
+              if (fLabels.rigs && cam.zoom >= 1.6) {
+                ctx.font = '600 9.5px "Plus Jakarta Sans", sans-serif';
+                ctx.fillStyle = member.color;
+                ctx.textAlign = 'left';
+                ctx.fillText(`${member.username}: ${fr.name}`, pt.x + fRadius + 3, pt.y + 3);
+              }
+              ctx.restore();
+            }
+
+            // Party friend's custom fuel stations
+            for (const ff of member.fuelStations || []) {
+              const pt = projectWithCam(ff.lon, ff.lat, width, height, cam);
+              if (pt.x < -30 || pt.x > width + 30 || pt.y < -30 || pt.y > height + 30) continue;
+              ctx.save();
+              ctx.globalAlpha = stationMetrics.alpha;
+              ctx.beginPath();
+              ctx.arc(pt.x, pt.y, fRadius, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+              ctx.fill();
+              ctx.strokeStyle = member.color;
+              ctx.lineWidth = 1.8 * Math.max(0.65, fScale);
+              ctx.stroke();
+              if (fuelIconRef.current) {
+                ctx.drawImage(fuelIconRef.current, pt.x - fIconSize / 2, pt.y - fIconSize / 2, fIconSize, fIconSize);
+              }
+              if (fLabels.fuelStations && cam.zoom >= 1.6) {
+                ctx.font = '600 9.5px "Plus Jakarta Sans", sans-serif';
+                ctx.fillStyle = member.color;
+                ctx.textAlign = 'left';
+                ctx.fillText(`${member.username}: ${ff.name}`, pt.x + fRadius + 3, pt.y + 3);
+              }
+              ctx.restore();
             }
           }
 
@@ -1920,10 +2023,18 @@ export function WorldMap2D({
       return;
     }
 
+    const stationMetrics = getStationIconMetrics(camRef.current.zoom);
+    const stationHitRadius = stationMetrics.showIcon ? Math.max(9, 15 * stationMetrics.scale) : 9;
+
     let foundRig: { rig: OilRig; x: number; y: number } | null = null;
     for (const r of allRigs) {
+      const hasCompactDot =
+        r.isCustom ||
+        r.id === selectedPortId ||
+        ships.some((s) => !s.voyage && s.currentPortId === r.id);
+      if (!stationMetrics.showIcon && !hasCompactDot) continue;
       const pt = projectWithCam(r.lon, r.lat, rect.width, rect.height, camRef.current);
-      if (Math.hypot(mx - pt.x, my - pt.y) < 15) {
+      if (Math.hypot(mx - pt.x, my - pt.y) < stationHitRadius) {
         foundRig = { rig: r, x: pt.x, y: pt.y };
         break;
       }
@@ -1937,8 +2048,13 @@ export function WorldMap2D({
 
     let foundFuel: { fuel: FuelStation; x: number; y: number } | null = null;
     for (const fs of allFuelStations) {
+      const hasCompactDot =
+        fs.isCustom ||
+        fs.id === selectedPortId ||
+        ships.some((s) => !s.voyage && s.currentPortId === fs.id);
+      if (!stationMetrics.showIcon && !hasCompactDot) continue;
       const pt = projectWithCam(fs.lon, fs.lat, rect.width, rect.height, camRef.current);
-      if (Math.hypot(mx - pt.x, my - pt.y) < 15) {
+      if (Math.hypot(mx - pt.x, my - pt.y) < stationHitRadius) {
         foundFuel = { fuel: fs, x: pt.x, y: pt.y };
         break;
       }
@@ -2010,17 +2126,30 @@ export function WorldMap2D({
       }
     }
 
+    const stationMetrics = getStationIconMetrics(camRef.current.zoom);
+    const stationHitRadius = stationMetrics.showIcon ? Math.max(9, 15 * stationMetrics.scale) : 9;
+
     for (const r of allRigs) {
+      const hasCompactDot =
+        r.isCustom ||
+        r.id === selectedPortId ||
+        ships.some((s) => !s.voyage && s.currentPortId === r.id);
+      if (!stationMetrics.showIcon && !hasCompactDot) continue;
       const pt = projectWithCam(r.lon, r.lat, rect.width, rect.height, camRef.current);
-      if (Math.hypot(mx - pt.x, my - pt.y) < 15) {
+      if (Math.hypot(mx - pt.x, my - pt.y) < stationHitRadius) {
         onSelectPort(r.id);
         return;
       }
     }
 
     for (const fs of allFuelStations) {
+      const hasCompactDot =
+        fs.isCustom ||
+        fs.id === selectedPortId ||
+        ships.some((s) => !s.voyage && s.currentPortId === fs.id);
+      if (!stationMetrics.showIcon && !hasCompactDot) continue;
       const pt = projectWithCam(fs.lon, fs.lat, rect.width, rect.height, camRef.current);
-      if (Math.hypot(mx - pt.x, my - pt.y) < 15) {
+      if (Math.hypot(mx - pt.x, my - pt.y) < stationHitRadius) {
         onSelectPort(fs.id);
         return;
       }
